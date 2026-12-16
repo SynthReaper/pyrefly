@@ -39,8 +39,8 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/clipboard.js/2.0.0/clipboard.min.js"></script>
 <script src="/js/code-block-buttons.js"></script>
 <script src="/js/gtag-fragment-tracking.js"></script><link rel="stylesheet" href="/assets/css/styles.618e63de.css">
-<script src="/assets/js/runtime~main.b117475c.js" defer="defer"></script>
-<script src="/assets/js/main.5eccfb2d.js" defer="defer"></script>
+<script src="/assets/js/runtime~main.cb7f8efb.js" defer="defer"></script>
+<script src="/assets/js/main.1ffe397c.js" defer="defer"></script>
 </head>
 <body class="navigation-with-keyboard">
 <script>!function(){function t(t){document.documentElement.setAttribute("data-theme",t)}var e=function(){try{return new URLSearchParams(window.location.search).get("docusaurus-theme")}catch(t){}}()||function(){try{return window.localStorage.getItem("theme")}catch(t){}}();t(null!==e?e:"dark")}(),function(){try{const n=new URLSearchParams(window.location.search).entries();for(var[t,e]of n)if(t.startsWith("docusaurus-data-")){var a=t.replace("docusaurus-data-","data-");document.documentElement.setAttribute(a,e)}}catch(t){}}()</script>
@@ -610,8 +610,12 @@ rows as an ordered sequence rather than as a set.</span></p><div class="language
 overridden in <a href="#sub-configs"><code>sub-config</code></a> sections.</li>
 <li>There is intentionally no CLI equivalent because the matching mode is a
 property of the checked-in baseline and must be consistent for all users.</li>
-<li>After changing modes, regenerate a baseline that does not contain the new
-mode&#x27;s required field with <code>pyrefly check --update-baseline</code>.</li>
+<li>
+<div class="block_fV8m unavailable_M62h" title="Not available in 1.5.3"><span class="badge_WEH6">Coming in 1.6.0</span>A baseline records the mode it was written with. A check fails if the
+recorded mode differs from the configured mode, so after changing modes, run
+<code>pyrefly check --update-baseline</code> to rewrite the baseline. A baseline that
+records no mode, as older Pyrefly versions wrote, uses the configured mode.</div>
+</li>
 <li>
 <div class="block_fV8m"><span class="badge_WEH6">Added in 1.4.0</span>Under <code>&quot;column&quot;</code> and <code>&quot;concise-description&quot;</code> a single entry suppresses any
 number of diagnostics that match it, so adding another occurrence of an
@@ -635,7 +639,7 @@ diagnostics that share a position in a different order, which
 <div class="block_fV8m"><span class="badge_WEH6">Added in 1.4.0</span>A <code>&quot;column-ordered&quot;</code> baseline records the <code>min-severity</code> threshold it was
 written with, and diagnostics below it take no part in the comparison, even
 if the threshold changes between runs. A baseline without a recorded
-threshold, such as one written under another mode, can be used as is: every
+threshold can be used as is: every
 diagnostic then takes part. That only makes a difference when diagnostics
 with the same file, error kind, and column have different severities, which
 <a href="#type-ignore-unknown-tag-behavior"><code>type-ignore-unknown-tag-behavior</code></a>

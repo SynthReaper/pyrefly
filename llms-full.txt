@@ -1412,33 +1412,15 @@ Out of the box, Jupyter Lab's go-to-definition will not navigate to dependencies
 
 ### Zed
 
-Zed users can install the Pyrefly extension from [here](https://zed.dev/extensions/pyrefly) or by visiting the extensions marketplace:
-
-<video
-  src="/videos/zed.mov"
-  width="720"
-  muted
-  loop
-  autoPlay
-  playsInline
-  preload="metadata"
-/>
-
-Here's an example of a Zed config with Pyrefly integration:
+Zed has built-in Pyrefly support, so no extension is needed. Pyrefly uses the Python environment you select in Zed. To enable it, add it to `language_servers` in your Zed `settings.json`:
 
 ```json
 {
-  "lsp": {
-    "pyrefly": {
-      "binary": {
-        "path": ".venv/bin/pyrefly",
-        "arguments": ["lsp"]
-      }
-    }
-  },
   "languages": {
     "Python": {
-      "language_servers": ["pyrefly"],
+      // This list replaces Zed's default language servers for Python.
+      // Keep "ruff" (Zed's Python formatter) and any other server you use.
+      "language_servers": ["pyrefly", "ruff"]
     }
   }
 }
@@ -2815,8 +2797,10 @@ baseline-matching-mode = "concise-description"
       overridden in [`sub-config`](#sub-configs) sections.
     - There is intentionally no CLI equivalent because the matching mode is a
       property of the checked-in baseline and must be consistent for all users.
-    - After changing modes, regenerate a baseline that does not contain the new
-      mode's required field with `pyrefly check --update-baseline`.
+    - <Since version="1.6.0">A baseline records the mode it was written with. A check fails if the
+      recorded mode differs from the configured mode, so after changing modes, run
+      `pyrefly check --update-baseline` to rewrite the baseline. A baseline that
+      records no mode, as older Pyrefly versions wrote, uses the configured mode.</Since>
     - <Since version="1.4.0">Under `"column"` and `"concise-description"` a single entry suppresses any
       number of diagnostics that match it, so adding another occurrence of an
       already-baselined diagnostic reports nothing. `"column-ordered"` aligns each
@@ -2835,7 +2819,7 @@ baseline-matching-mode = "concise-description"
     - <Since version="1.4.0">A `"column-ordered"` baseline records the `min-severity` threshold it was
       written with, and diagnostics below it take no part in the comparison, even
       if the threshold changes between runs. A baseline without a recorded
-      threshold, such as one written under another mode, can be used as is: every
+      threshold can be used as is: every
       diagnostic then takes part. That only makes a difference when diagnostics
       with the same file, error kind, and column have different severities, which
       [`type-ignore-unknown-tag-behavior`](#type-ignore-unknown-tag-behavior)
@@ -7336,6 +7320,23 @@ x: int = "not an int"  # this error is still reported
 
 </Since>
 
+<Since version="1.6.0">
+
+## misplaced-partial
+
+A `# pyrefly: partial` directive, which makes a shape-stub file patch the module beneath it,
+only takes effect before the first statement other than the module docstring, in a file of a
+`{package}-shape-stubs` package. Anywhere else it has no effect, so Pyrefly flags it. An ignore
+comment cannot suppress this error.
+
+```python
+from torch import Tensor
+
+# pyrefly: partial  # misplaced-partial: the file replaces `torch` instead of patching it
+```
+
+</Since>
+
 ## missing-argument
 
 An error caused by calling a function without all the required arguments.
@@ -9295,6 +9296,14 @@ introduced error is reported where it was added rather than at some later line t
 happens to share its key. The tradeoffs are that the baseline needs updating more often,
 that moving code so two errors swap places can report one of them as new, and that the
 row order within a file matters — so do not re-sort a `"column-ordered"` baseline by hand.
+
+</Since>
+
+<Since version="1.6.0">
+
+`--update-baseline` records the matching mode in the baseline. A check fails if the
+recorded mode differs from `baseline-matching-mode`, so after changing the mode, rerun
+`--update-baseline` to rewrite the baseline.
 
 </Since>
 
@@ -14468,6 +14477,36 @@ lambda. `f` is therefore checked against the mapped types once `xs` has solved
 - `SymbolicArithExpr` is the runtime representation used when an evaluated
   annotation contains symbolic dimension arithmetic; do not use it in stubs.
 
+<Since version="1.6.0">
+
+## Partial shape-stub files
+
+A file in a `{package}-shape-stubs` package normally replaces its whole module.
+With a `# pyrefly: partial` header before its first statement, it patches the
+upstream module instead, so it only needs its shape-aware definitions:
+
+```python
+# pyrefly: partial
+from torch import Tensor
+from __upstream__ import Beta as _UpstreamBeta
+
+class Beta(_UpstreamBeta):
+    def entropy(self) -> Tensor: ...
+```
+
+- Importers see every name that the upstream module defines and the file
+  doesn't, with its upstream type. Without its own `__all__`, the file's star
+  imports also import the upstream module's.
+- The file's own code imports upstream's original definitions with
+  `from __upstream__ import ...` or `import __upstream__ as ...`.
+- A class in the file replaces the upstream class of the same name, including
+  in the upstream module's own annotations. Extend the upstream original, as
+  above, to keep its other members.
+- Define a replacing class in the file for the module where upstream defines
+  the class, since only that file can import the original from `__upstream__`.
+
+</Since>
+
 ## DSL language
 
 DSL parameters use `Int` for one dimension, `IntTuple` for one shape,
@@ -16061,7 +16100,7 @@ a small DSL. For example, NumPy's `expand_dims` inserts a dimension at an axis
 chosen by the caller:
 
 ```python
-# Abridged from pyrefly-numpy-stubs/numpy-stubs/_shapes.pyi
+# Abridged from pyrefly-numpy-stubs/numpy-shape-stubs/_shapes.pyi
 @shape_transform
 def expand_dims_shape(shape: IntTuple, axis: int) -> IntTuple:
     output_rank = len(shape) + 1
