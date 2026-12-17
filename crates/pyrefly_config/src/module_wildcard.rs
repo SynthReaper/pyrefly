@@ -64,6 +64,11 @@ impl ModuleWildcard {
         self.pattern.as_str()
     }
 
+    /// The pattern as written in the config.
+    pub(crate) fn origin(&self) -> &str {
+        &self.origin
+    }
+
     fn is_negation(&self) -> bool {
         self.origin.starts_with('!')
     }

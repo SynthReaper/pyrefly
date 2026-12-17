@@ -209,6 +209,9 @@ enum ResolvedConfigKey {
     SubConfigs(Vec<usize>),
 }
 
+/// Reads one module-pattern option from a resolved config.
+type ModuleWildcardGetter = for<'a> fn(&'a ConfigBase) -> Option<&'a [ModuleWildcard]>;
+
 const RESOLVED_SETTING: &str = "resolved configs set every setting that has a built-in default";
 
 /// The settings for a file. See [`ConfigFile::resolved`].
@@ -1695,8 +1698,21 @@ impl ConfigFile {
         &self,
         path: Option<&ModulePath>,
         module: ModuleName,
-        getter: for<'a> fn(&'a ConfigBase) -> Option<&'a [ModuleWildcard]>,
+        getter: ModuleWildcardGetter,
     ) -> bool {
+        self.matching_module_wildcard(path, module, getter)
+            .is_some()
+    }
+
+    /// The pattern of the option that `getter` reads which matches `module` for `path`, as
+    /// written in the config. The first pattern that matches decides, so a negated pattern
+    /// (`!pkg.*`) that matches first gives `None`.
+    fn matching_module_wildcard(
+        &self,
+        path: Option<&ModulePath>,
+        module: ModuleName,
+        getter: ModuleWildcardGetter,
+    ) -> Option<String> {
         let resolved = match path {
             Some(path) => self.resolved(path),
             None => self.resolve(ResolvedConfigKey::SubConfigs(Vec::new()), &[]),
@@ -1705,11 +1721,35 @@ impl ConfigFile {
             .expect(RESOLVED_SETTING)
             .iter()
             .find_map(|wildcard| match wildcard.matches(module) {
-                Match::Positive => Some(true),
-                Match::Negative => Some(false),
+                Match::Positive => Some(Some(wildcard.origin().to_owned())),
+                Match::Negative => Some(None),
                 Match::NoMatch => None,
             })
-            == Some(true)
+            .flatten()
+    }
+
+    /// The option (`replace-imports-with-any` or `replace-untyped-imports-with-any`) and its
+    /// pattern that match `module` for imports from `path`, ignoring
+    /// `ignore_import_replacements`. `replace-untyped-imports-with-any` replaces only untyped
+    /// modules, which this does not check.
+    pub fn import_replacement(
+        &self,
+        path: Option<&ModulePath>,
+        module: ModuleName,
+    ) -> Option<(&'static str, String)> {
+        let options: [(&'static str, ModuleWildcardGetter); 2] = [
+            (
+                "replace-imports-with-any",
+                ConfigBase::get_replace_imports_with_any,
+            ),
+            (
+                "replace-untyped-imports-with-any",
+                ConfigBase::get_replace_untyped_imports_with_any,
+            ),
+        ];
+        options.into_iter().find_map(|(option, getter)| {
+            Some((option, self.matching_module_wildcard(path, module, getter)?))
+        })
     }
 
     /// The settings for `path`. See [`ConfigFile::resolve`].
@@ -6286,6 +6326,21 @@ output-format = "omit-errors"
             Some(&test_path("example/path")),
             ModuleName::from_str("example.path.b")
         ));
+        assert_eq!(
+            config.import_replacement(
+                Some(&test_path("example/path")),
+                ModuleName::from_str("example.path.specific.a")
+            ),
+            None,
+            "the negated pattern matches first, so nothing replaces the module"
+        );
+        assert_eq!(
+            config.import_replacement(
+                Some(&test_path("example/path")),
+                ModuleName::from_str("example.path.b")
+            ),
+            Some(("replace-imports-with-any", "example.path.*".to_owned()))
+        );
     }
 
     #[test]
