@@ -1235,6 +1235,13 @@ pub(crate) struct Server {
     /// [`Workspaces::apply_client_configuration`].
     server_mode: ServerMode,
     state: State,
+    /// Hover, completion, signature help and go-to-definition use this `State` while some loaded
+    /// config sets `replace-imports-with-any` or `replace-untyped-imports-with-any`, so that they
+    /// show the real types of the modules those settings replace with `Any`. Its configs ignore
+    /// both settings (`ConfigFile::ignore_import_replacements`) in the root config, sub-configs,
+    /// presets and build-system target configs, and it receives the same inputs as `state`. It
+    /// exists only when the `ideTypesForReplacedImports` initialization option is `true`.
+    replacement_free_state: Option<State>,
     /// This is a mapping from open notebook cells to the paths of the notebooks they belong to,
     /// which can be used to look up the notebook contents in `open_files`.
     ///
@@ -2597,8 +2604,9 @@ impl Server {
                     return Ok(ProcessEvent::Continue);
                 }
 
-                let mut request_transaction =
-                    ide_transaction_manager.non_committable_transaction(&self.state);
+                let replacement_free_state = self.routed_replacement_free_state(&x.method);
+                let mut request_transaction = ide_transaction_manager
+                    .non_committable_transaction(replacement_free_state.unwrap_or(&self.state));
                 let transaction = &mut request_transaction;
 
                 // Store cancellation handle so the recheck thread can cancel this
@@ -3239,7 +3247,25 @@ impl Server {
                         handles.remove(&request_id_for_cancel);
                     }
                 }
-                ide_transaction_manager.save(request_transaction, telemetry_event);
+                match replacement_free_state {
+                    // Like `with_query_transaction`, a routed request commits what it solved. It
+                    // takes the committing lock only now, so an update of `replacement_free_state`
+                    // never waits for its solve. Queries queue eager follow-up steps, which a
+                    // commit must not carry. A cancelled run leaves modules dirty, so a cancelled
+                    // request is saved, not committed.
+                    Some(state) if !request_cancellation.is_cancelled() => {
+                        match request_transaction.try_upgrade() {
+                            Ok(mut transaction) => {
+                                transaction.as_mut().discard_queued_steps();
+                                state.commit_transaction(transaction, Some(telemetry_event));
+                            }
+                            Err(transaction) => {
+                                ide_transaction_manager.save(transaction, telemetry_event)
+                            }
+                        }
+                    }
+                    _ => ide_transaction_manager.save(request_transaction, telemetry_event),
+                }
             }
         }
         Ok(ProcessEvent::Continue)
@@ -3282,8 +3308,6 @@ impl Server {
 
         let workspaces = Arc::new(Workspaces::new(Workspace::default(), &folders));
 
-        let config_finder = Workspaces::config_finder(workspaces.dupe(), wrapper, false);
-
         // Parse commentFoldingRanges from initialization options, defaults to false
         let comment_folding_ranges = initialize_params
             .initialization_options
@@ -3298,6 +3322,20 @@ impl Server {
         let push_type_error_display_status = should_push_type_error_display_status(
             initialize_params.initialization_options.as_ref(),
         );
+
+        // IDE requests run its work on `lsp_thread_pool`, so it needs no threads of its own.
+        let replacement_free_state = (initialize_params
+            .initialization_options
+            .as_ref()
+            .and_then(|options| options.get("ideTypesForReplacedImports"))
+            .and_then(Value::as_bool)
+            == Some(true))
+        .then(|| {
+            State::new(
+                Workspaces::config_finder(workspaces.dupe(), wrapper.clone(), true),
+                ThreadCount::Inline,
+            )
+        });
 
         let supports_references_code_lens = initialize_params
             .initialization_options
@@ -3328,7 +3366,11 @@ impl Server {
             workspace_indexing_limit,
             build_system_blocking,
             server_mode,
-            state: State::new(config_finder, thread_count),
+            state: State::new(
+                Workspaces::config_finder(workspaces.dupe(), wrapper, false),
+                thread_count,
+            ),
+            replacement_free_state,
             open_notebook_cells: RwLock::new(HashMap::new()),
             open_files: OpenFiles::default(),
             files_saved_pending_baseline_prune: Mutex::new(HashMap::new()),
@@ -3834,6 +3876,29 @@ impl Server {
         }
     }
 
+    /// The replacement-free `State`, if IDE request `method` reads it: the option is on, the
+    /// method shows the types of imported modules, and some loaded config replaces imports.
+    fn routed_replacement_free_state(&self, method: &str) -> Option<&State> {
+        let state = self.replacement_free_state.as_ref()?;
+        const METHODS: &[&str] = &[
+            HoverRequest::METHOD.as_str(),
+            CompletionRequest::METHOD.as_str(),
+            CompletionResolveRequest::METHOD.as_str(),
+            SignatureHelpRequest::METHOD.as_str(),
+            DefinitionRequest::METHOD.as_str(),
+            DeclarationRequest::METHOD.as_str(),
+            TypeDefinitionRequest::METHOD.as_str(),
+        ];
+        (METHODS.contains(&method)
+            && self
+                .workspaces
+                .loaded_configs
+                .clean_and_get_configs()
+                .iter()
+                .any(|config| config.has_import_replacements()))
+        .then_some(state)
+    }
+
     /// All server commits must use these helpers: the lens gate precedes the state
     /// write lock, so a starting lens reader never waits behind a writer.
     fn commit_transaction<'a>(
@@ -4083,8 +4148,25 @@ impl Server {
         // We have to run, not just commit, to process updates.
         transaction.as_mut().run(&[], Require::Everything, None);
         server.commit_transaction(transaction, telemetry_event);
-
         *server.currently_streaming_diagnostics_for_handles.write() = None;
+        server.update_replacement_free_state(invalidate);
+    }
+
+    /// Applies an input change to `replacement_free_state`, so that it sees the same files and
+    /// configs as `state`.
+    fn update_replacement_free_state(&self, f: impl FnOnce(&mut Transaction)) {
+        let Some(state) = &self.replacement_free_state else {
+            return;
+        };
+        let mut transaction = state.new_committable_transaction(Require::Exports, None);
+        f(transaction.as_mut());
+        transaction
+            .as_mut()
+            .run(&[], Require::Exports, Some(&self.lsp_thread_pool));
+        // A routed request holds a read lock of `state` until it ends, and the commit waits for
+        // the read locks.
+        self.cancel_requests();
+        state.commit_transaction(transaction, None);
     }
 
     /// Commit will be blocked until there are no ongoing reads.
@@ -5027,6 +5109,7 @@ impl Server {
                     None,
                 );
                 server.commit_transaction(transaction, telemetry_event);
+                server.update_replacement_free_state(|t| t.set_memory(vec![(path.clone(), None)]));
                 if server.workspaces.diagnostic_mode(&path) == DiagnosticMode::Workspace
                     && path
                         .extension()

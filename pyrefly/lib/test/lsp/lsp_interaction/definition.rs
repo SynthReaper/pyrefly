@@ -30,6 +30,7 @@ use tempfile::TempDir;
 
 use crate::test::lsp::lsp_interaction::util::bundled_typeshed_path;
 use crate::test::lsp::lsp_interaction::util::expect_definition_points_to_symbol;
+use crate::test::lsp::lsp_interaction::util::ide_types_for_replaced_imports;
 use crate::test::lsp::lsp_interaction::util::line_at_location;
 use crate::test::lsp::lsp_interaction::util::wait_for_disk_invalidation;
 use crate::test::util::get_test_files_root;
@@ -1321,39 +1322,58 @@ fn definition_for_import_replaced_with_any_uses_source() {
     interaction.shutdown().unwrap();
 }
 
-// bug = "Go-to-definition cannot resolve direct attributes on modules replaced with Any."
 #[test]
-fn definition_for_attribute_on_module_replaced_with_any_finds_no_source() {
+fn definition_for_attribute_on_module_replaced_with_any_uses_source() {
     let root = get_test_files_root();
     let root_path = root.path().join("replace_imports_with_any_definition");
     let mut interaction = LspInteraction::new();
     interaction.set_root(root_path);
     interaction
-        .initialize(InitializeSettings::default())
+        .initialize(ide_types_for_replaced_imports())
         .unwrap();
 
-    for (file, line, column) in [
-        ("module_usage.py", 8, 18),
-        ("module_usage.py", 9, 22),
-        ("module_usage.py", 12, 21),
-        ("module_boundary.py", 7, 18),
-        ("dotted_usage.py", 7, 22),
-        ("main.py", 8, 10),
-        ("false_positive_usage.py", 8, 18),
-        ("false_positive_usage.py", 9, 28),
+    let library = Some(("site_packages/library/__init__.py", 5, 6, 5, 12));
+    for (file, line, column, target) in [
+        ("module_usage.py", 8, 18, library),
+        ("module_usage.py", 9, 22, library),
+        ("module_usage.py", 12, 21, None),
+        ("module_boundary.py", 7, 18, library),
+        (
+            "dotted_usage.py",
+            7,
+            22,
+            Some(("site_packages/outer/inner/__init__.py", 5, 6, 5, 12)),
+        ),
+        (
+            "main.py",
+            8,
+            10,
+            Some(("site_packages/library/__init__.py", 6, 8, 6, 21)),
+        ),
+        ("false_positive_usage.py", 8, 18, None),
+        ("false_positive_usage.py", 9, 28, None),
     ] {
         interaction.client.did_open(file);
-        interaction
-            .client
-            .definition(file, line, column)
-            .expect_response_with(|response| response.is_none())
-            .unwrap();
+        let request = interaction.client.definition(file, line, column);
+        match target {
+            Some((path, start_line, start_column, end_line, end_column)) => request
+                .expect_definition_response_from_root(
+                    path,
+                    start_line,
+                    start_column,
+                    end_line,
+                    end_column,
+                )
+                .unwrap(),
+            None => request
+                .expect_response_with(|response| response.is_none())
+                .unwrap(),
+        }
     }
 
     interaction.shutdown().unwrap();
 }
 
-// bug = "Go-to-definition cannot resolve transitive re-exports or methods for replace-imports-with-any."
 #[test]
 fn definition_for_transitive_replace_imports_with_any() {
     let root = TempDir::new().unwrap();
@@ -1387,25 +1407,24 @@ fn definition_for_transitive_replace_imports_with_any() {
     let mut interaction = LspInteraction::new();
     interaction.set_root(root.path().to_path_buf());
     interaction
-        .initialize(InitializeSettings::default())
+        .initialize(ide_types_for_replaced_imports())
         .unwrap();
     interaction.client.did_open("main.py");
 
     interaction
         .client
         .definition("main.py", 4, 4)
-        .expect_response_with(|response| response.is_none())
+        .expect_definition_response_from_root("site_packages/tablelib/core/frame.py", 1, 8, 1, 12)
         .unwrap();
     interaction
         .client
         .definition("main.py", 5, 12)
-        .expect_response_with(|response| response.is_none())
+        .expect_definition_response_from_root("site_packages/tablelib/core/frame.py", 0, 6, 0, 15)
         .unwrap();
 
     interaction.shutdown().unwrap();
 }
 
-// bug = "Go-to-definition cannot resolve symbols or methods for replace-untyped-imports-with-any."
 #[test]
 fn definition_for_replace_untyped_imports_with_any() {
     let root = TempDir::new().unwrap();
@@ -1434,19 +1453,19 @@ fn definition_for_replace_untyped_imports_with_any() {
     let mut interaction = LspInteraction::new();
     interaction.set_root(root.path().to_path_buf());
     interaction
-        .initialize(InitializeSettings::default())
+        .initialize(ide_types_for_replaced_imports())
         .unwrap();
     interaction.client.did_open("main.py");
 
     interaction
         .client
         .definition("main.py", 4, 3)
-        .expect_response_with(|response| response.is_none())
+        .expect_definition_response_from_root("site_packages/untyped_pkg/sub.py", 1, 8, 1, 14)
         .unwrap();
     interaction
         .client
         .definition("main.py", 5, 13)
-        .expect_response_with(|response| response.is_none())
+        .expect_definition_response_from_root("site_packages/untyped_pkg/sub.py", 0, 6, 0, 12)
         .unwrap();
 
     interaction.shutdown().unwrap();

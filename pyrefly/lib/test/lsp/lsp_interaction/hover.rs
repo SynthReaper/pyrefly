@@ -394,7 +394,6 @@ fn hover_for_import_replaced_with_any_is_unknown_by_default() {
     interaction.shutdown().unwrap();
 }
 
-// bug = "Hover shows Unknown for replaced imports even with ideTypesForReplacedImports."
 #[test]
 fn hover_for_import_replaced_with_any_shows_source_type() {
     let root = get_test_files_root();
@@ -409,7 +408,9 @@ fn hover_for_import_replaced_with_any_shows_source_type() {
         .client
         .hover("main.py", 7, 9)
         .expect_hover_response_with_markup(|value| {
-            value.is_some_and(|text| text.contains("(variable) Target: Unknown"))
+            value.is_some_and(|text| {
+                text.contains("(class) Target: def Target(self: Target) -> Target")
+            })
         })
         .unwrap();
 
@@ -418,14 +419,13 @@ fn hover_for_import_replaced_with_any_shows_source_type() {
         .client
         .hover("module_boundary.py", 7, 18)
         .expect_hover_response_with_markup(|value| {
-            value.is_some_and(|text| text.contains("Target: Unknown"))
+            value.is_some_and(|text| text.contains("Target") && !text.contains("Unknown"))
         })
         .unwrap();
 
     interaction.shutdown().unwrap();
 }
 
-// bug = "Hover and signature help cannot see real transitive sources for replace-imports-with-any."
 #[test]
 fn hover_and_signature_help_for_transitive_replace_imports_with_any() {
     let root = TempDir::new().unwrap();
@@ -459,7 +459,7 @@ fn hover_and_signature_help_for_transitive_replace_imports_with_any() {
     let mut interaction = LspInteraction::new();
     interaction.set_root(root.path().to_path_buf());
     interaction
-        .initialize(InitializeSettings::default())
+        .initialize(ide_types_for_replaced_imports())
         .unwrap();
     interaction.client.did_open("main.py");
 
@@ -474,28 +474,27 @@ fn hover_and_signature_help_for_transitive_replace_imports_with_any() {
         .client
         .hover("main.py", 2, 6)
         .expect_hover_response_with_markup(|value| {
-            value.is_some_and(|text| text.contains("Unknown"))
+            value.is_some_and(|text| text.contains("DataFrame") && !text.contains("Unknown"))
         })
         .unwrap();
     interaction
         .client
         .hover("main.py", 3, 4)
         .expect_hover_response_with_markup(|value| {
-            value.is_some_and(|text| text.contains("Unknown"))
+            value.is_some_and(|text| text.contains("def head("))
         })
         .unwrap();
     interaction
         .client
         .signature_help("main.py", 3, 8)
         .expect_response_with(|help| {
-            help.is_none_or(|h| h.signatures.iter().all(|sig| !sig.label.contains("n: int")))
+            help.is_some_and(|h| h.signatures.iter().any(|sig| sig.label.contains("n: int")))
         })
         .unwrap();
 
     interaction.shutdown().unwrap();
 }
 
-// bug = "Hover and signature help cannot see real transitive sources for replace-untyped-imports-with-any."
 #[test]
 fn hover_and_signature_help_for_replace_untyped_imports_with_any() {
     let root = TempDir::new().unwrap();
@@ -524,7 +523,7 @@ fn hover_and_signature_help_for_replace_untyped_imports_with_any() {
     let mut interaction = LspInteraction::new();
     interaction.set_root(root.path().to_path_buf());
     interaction
-        .initialize(InitializeSettings::default())
+        .initialize(ide_types_for_replaced_imports())
         .unwrap();
     interaction.client.did_open("main.py");
 
@@ -539,24 +538,24 @@ fn hover_and_signature_help_for_replace_untyped_imports_with_any() {
         .client
         .hover("main.py", 2, 5)
         .expect_hover_response_with_markup(|value| {
-            value.is_some_and(|text| text.contains("Unknown"))
+            value.is_some_and(|text| text.contains("Widget") && !text.contains("Unknown"))
         })
         .unwrap();
     interaction
         .client
         .hover("main.py", 3, 3)
         .expect_hover_response_with_markup(|value| {
-            value.is_some_and(|text| text.contains("Unknown"))
+            value.is_some_and(|text| text.contains("def render("))
         })
         .unwrap();
     interaction
         .client
         .signature_help("main.py", 3, 9)
         .expect_response_with(|help| {
-            help.is_none_or(|h| {
+            help.is_some_and(|h| {
                 h.signatures
                     .iter()
-                    .all(|sig| !sig.label.contains("width: int"))
+                    .any(|sig| sig.label.contains("width: int"))
             })
         })
         .unwrap();

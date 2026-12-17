@@ -28,6 +28,7 @@ use pyrefly_lsp_test::object_model::LspInteractionArgs;
 use serde_json::json;
 use tempfile::TempDir;
 
+use crate::test::lsp::lsp_interaction::util::ide_types_for_replaced_imports;
 use crate::test::util::get_test_files_root;
 
 #[test]
@@ -1313,32 +1314,35 @@ fn test_relative_import_double_dot_name_completion() {
 }
 
 #[test]
-fn completion_for_import_replaced_with_any_does_not_use_library_source() {
+fn completion_for_import_replaced_with_any_uses_library_source() {
     let root = get_test_files_root();
     let mut interaction = LspInteraction::new();
     interaction.set_root(root.path().join("replace_imports_with_any_definition"));
     interaction
-        .initialize(InitializeSettings::default())
+        .initialize(ide_types_for_replaced_imports())
         .unwrap();
     interaction.client.did_open("main.py");
 
     interaction
         .client
         .completion("main.py", 8, 6)
-        .expect_completion_response_with(|list| list.items.is_empty())
+        .expect_completion_response_with(|list| {
+            list.items.iter().any(|item| item.label == "source_method")
+        })
         .unwrap();
 
     interaction.client.did_open("module_boundary.py");
     interaction
         .client
         .completion("module_boundary.py", 7, 16)
-        .expect_completion_response_with(|list| list.items.is_empty())
+        .expect_completion_response_with(|list| {
+            list.items.iter().any(|item| item.label == "Target")
+        })
         .unwrap();
 
     interaction.shutdown().unwrap();
 }
 
-// bug = "Completion does not resolve transitive exports/members for replace-imports-with-any."
 #[test]
 fn completion_for_transitive_replace_imports_with_any() {
     let root = TempDir::new().unwrap();
@@ -1372,25 +1376,26 @@ fn completion_for_transitive_replace_imports_with_any() {
     let mut interaction = LspInteraction::new();
     interaction.set_root(root.path().to_path_buf());
     interaction
-        .initialize(InitializeSettings::default())
+        .initialize(ide_types_for_replaced_imports())
         .unwrap();
     interaction.client.did_open("main.py");
 
     interaction
         .client
         .completion("main.py", 4, 3)
-        .expect_completion_response_with(|list| list.items.is_empty())
+        .expect_completion_response_with(|list| list.items.iter().any(|item| item.label == "head"))
         .unwrap();
     interaction
         .client
         .completion("main.py", 5, 9)
-        .expect_completion_response_with(|list| list.items.is_empty())
+        .expect_completion_response_with(|list| {
+            list.items.iter().any(|item| item.label == "DataFrame")
+        })
         .unwrap();
 
     interaction.shutdown().unwrap();
 }
 
-// bug = "Completion does not resolve transitive exports/members for replace-untyped-imports-with-any."
 #[test]
 fn completion_for_replace_untyped_imports_with_any() {
     let root = TempDir::new().unwrap();
@@ -1419,19 +1424,23 @@ fn completion_for_replace_untyped_imports_with_any() {
     let mut interaction = LspInteraction::new();
     interaction.set_root(root.path().to_path_buf());
     interaction
-        .initialize(InitializeSettings::default())
+        .initialize(ide_types_for_replaced_imports())
         .unwrap();
     interaction.client.did_open("main.py");
 
     interaction
         .client
         .completion("main.py", 4, 2)
-        .expect_completion_response_with(|list| list.items.is_empty())
+        .expect_completion_response_with(|list| {
+            list.items.iter().any(|item| item.label == "render")
+        })
         .unwrap();
     interaction
         .client
         .completion("main.py", 5, 12)
-        .expect_completion_response_with(|list| list.items.is_empty())
+        .expect_completion_response_with(|list| {
+            list.items.iter().any(|item| item.label == "Widget")
+        })
         .unwrap();
 
     interaction.shutdown().unwrap();

@@ -4724,6 +4724,23 @@ impl<'a> CommittingTransaction<'a> {
     }
 }
 
+impl<'a> Transaction<'a> {
+    /// Take the right to commit, unless another transaction holds it. This transaction holds
+    /// its state read lock, so nothing has committed since it read the state, and its data is
+    /// still based on the latest state.
+    #[expect(clippy::result_large_err)] // Both results are basically the same size
+    pub(crate) fn try_upgrade(self) -> Result<CommittingTransaction<'a>, Self> {
+        let state = self.data.state;
+        match state.committing_transaction_lock.try_lock() {
+            Some(committing_transaction_guard) => Ok(CommittingTransaction {
+                transaction: self,
+                committing_transaction_guard,
+            }),
+            None => Err(self),
+        }
+    }
+}
+
 /// How a commit gives up the state write lock once the new state is in place.
 /// No `Output` may hold the write guard, so `State::commit_transaction_inner`
 /// takes its commit timings only after the write lock is released.
