@@ -7,6 +7,8 @@
 
 //! Transaction reuse for hosts serving in-memory sources.
 
+use std::ptr;
+
 use pyrefly_util::telemetry::TelemetryEvent;
 
 use crate::state::require::Require;
@@ -19,11 +21,13 @@ use crate::state::state::TransactionData;
 /// in-memory contents.
 #[derive(Default)]
 pub(crate) struct TransactionManager<'a> {
-    /// Invariant:
-    /// If it's None, then the main `State` already contains up-to-date checked content
-    /// of all in-memory files.
-    /// Otherwise, it will contain up-to-date checked content of all in-memory files.
-    saved_state: Option<TransactionData<'a>>,
+    /// At most one saved transaction per `State`.
+    /// Invariant, for each `State`:
+    /// If there is no saved transaction of it, then the `State` already contains up-to-date
+    /// checked content of all in-memory files.
+    /// Otherwise, the saved transaction will contain up-to-date checked content of all in-memory
+    /// files.
+    saved_states: Vec<TransactionData<'a>>,
 }
 
 impl<'a> TransactionManager<'a> {
@@ -39,7 +43,7 @@ impl<'a> TransactionManager<'a> {
             // If we can commit in-memory changes, then there is no point of holding the
             // non-committable transaction with a possibly outdated view of the `ReadableState`
             // so we can destroy the saved state.
-            self.saved_state = None;
+            self.take_saved_state(state);
             Ok(transaction)
         } else {
             // If there is an ongoing recheck, trying to get a committable transaction will block
@@ -60,7 +64,7 @@ impl<'a> TransactionManager<'a> {
     /// If we were unable to restore a transaction from saved state, we create a fresh transaction.
     /// Callers may need to re-validate open files in this case.
     pub(crate) fn non_committable_transaction(&mut self, state: &'a State) -> Transaction<'a> {
-        let previous_blocking = match self.saved_state.take() {
+        let previous_blocking = match self.take_saved_state(state) {
             Some(saved_state) => match saved_state.restore() {
                 Ok(tx) => return tx,
                 Err(blocked) => Some(blocked),
@@ -77,7 +81,17 @@ impl<'a> TransactionManager<'a> {
 
     /// This function should be called once we finished using transaction for an LSP request.
     pub(crate) fn save(&mut self, transaction: Transaction<'a>, telemetry: &mut TelemetryEvent) {
-        self.saved_state = Some(transaction.save(telemetry))
+        let saved_state = transaction.save(telemetry);
+        self.take_saved_state(saved_state.state());
+        self.saved_states.push(saved_state);
+    }
+
+    fn take_saved_state(&mut self, state: &State) -> Option<TransactionData<'a>> {
+        let index = self
+            .saved_states
+            .iter()
+            .position(|saved_state| ptr::eq(saved_state.state(), state))?;
+        Some(self.saved_states.swap_remove(index))
     }
 }
 
@@ -148,7 +162,7 @@ mod tests {
         manager.save(transaction, &mut telemetry);
 
         let second = handle("second");
-        let mut transaction = manager.saved_state.take().unwrap().restore().unwrap();
+        let mut transaction = manager.take_saved_state(&state).unwrap().restore().unwrap();
         assert!(old_cancellation.is_cancelled());
         assert!(
             !transaction.get_cancellation_handle().is_cancelled(),

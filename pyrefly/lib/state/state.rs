@@ -1187,6 +1187,10 @@ pub(crate) struct TransactionData<'a> {
 }
 
 impl<'a> TransactionData<'a> {
+    pub(crate) fn state(&self) -> &'a State {
+        self.state
+    }
+
     /// Convert saved transaction data back into a full transaction. We can only restore if the
     /// underlying state is unchanged, otherwise the transaction data might make inconsistent
     /// assumptions, in particular about deps/rdeps. A restored transaction always receives a
