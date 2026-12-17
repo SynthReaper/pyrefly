@@ -2597,8 +2597,9 @@ impl Server {
                     return Ok(ProcessEvent::Continue);
                 }
 
-                let mut transaction =
+                let mut request_transaction =
                     ide_transaction_manager.non_committable_transaction(&self.state);
+                let transaction = &mut request_transaction;
 
                 // Store cancellation handle so the recheck thread can cancel this
                 // request if it needs to commit.
@@ -2622,7 +2623,7 @@ impl Server {
                 // Validating in-memory files is relatively cheap, since we only actually recheck open files which have
                 // changed file contents, so it's simpler to just always do it.
                 self.validate_in_memory_for_transaction(
-                    &mut transaction,
+                    transaction,
                     telemetry_event,
                     Some(&self.lsp_thread_pool),
                 );
@@ -2633,7 +2634,7 @@ impl Server {
                             params, &x.id,
                         )
                     {
-                        let response = match self.goto_definition(&mut transaction, params) {
+                        let response = match self.goto_definition(transaction, params) {
                             Ok(response) => response,
                             Err(reason) => {
                                 telemetry_event.set_empty_response_reason(reason);
@@ -2649,7 +2650,7 @@ impl Server {
                         )
                     {
                         let response = match self
-                            .goto_declaration(&transaction, params.text_document_position_params)
+                            .goto_declaration(transaction, params.text_document_position_params)
                         {
                             Ok(response) => response,
                             Err(reason) => {
@@ -2665,7 +2666,7 @@ impl Server {
                             params, &x.id,
                         )
                     {
-                        let response = match self.goto_type_definition(&transaction, params) {
+                        let response = match self.goto_type_definition(transaction, params) {
                             Ok(response) => response,
                             Err(reason) => {
                                 telemetry_event.set_empty_response_reason(reason);
@@ -2681,7 +2682,7 @@ impl Server {
                         )
                         && let Err(reason) = self.async_go_to_implementations(
                             x.id.clone(),
-                            &transaction,
+                            transaction,
                             params,
                             telemetry_event.activity_key.clone(),
                         )
@@ -2697,7 +2698,7 @@ impl Server {
                     {
                         let sub_task_telemetry = SubTaskTelemetry::new(telemetry, telemetry_event);
                         let response =
-                            match self.code_action(&mut transaction, params, sub_task_telemetry) {
+                            match self.code_action(transaction, params, sub_task_telemetry) {
                                 Ok(response) => response,
                                 Err(reason) => {
                                     telemetry_event.set_empty_response_reason(reason);
@@ -2712,7 +2713,7 @@ impl Server {
                             params, &x.id,
                         )
                     {
-                        match self.completion(&transaction, params) {
+                        match self.completion(transaction, params) {
                             Ok(response) => {
                                 self.send_response(new_response(x.id, Ok(response)));
                             }
@@ -2732,7 +2733,7 @@ impl Server {
                         )
                     {
                         self.record_completion_mru(&params);
-                        let item = self.completion_resolve(&transaction, params);
+                        let item = self.completion_resolve(transaction, params);
                         self.send_response(new_response(x.id, Ok(item)));
                     }
                 } else if let Some(params) = as_request::<DocumentHighlightRequest>(&x) {
@@ -2741,7 +2742,7 @@ impl Server {
                             params, &x.id,
                         )
                     {
-                        let response = match self.document_highlight(&transaction, params) {
+                        let response = match self.document_highlight(transaction, params) {
                             Ok(response) => response,
                             Err(reason) => {
                                 telemetry_event.set_empty_response_reason(reason);
@@ -2757,7 +2758,7 @@ impl Server {
                         )
                         && let Err(reason) = self.references(
                             x.id.clone(),
-                            &transaction,
+                            transaction,
                             params,
                             telemetry_event.activity_key.clone(),
                         )
@@ -2772,7 +2773,7 @@ impl Server {
                         )
                     {
                         let response = match self
-                            .prepare_rename(&transaction, params.text_document_position_params)
+                            .prepare_rename(transaction, params.text_document_position_params)
                         {
                             Ok(Ok(range)) => new_response(x.id, Ok(Some(range))),
                             Ok(Err(RenameRefusal::NotRenamable)) => {
@@ -2793,13 +2794,13 @@ impl Server {
                         // First check if rename is allowed via prepare_rename. If a rename is not allowed we
                         // send back an error. Otherwise we continue with the rename operation.
                         match self.prepare_rename(
-                            &transaction,
+                            transaction,
                             params.text_document_position_params.clone(),
                         ) {
                             Ok(Ok(_range)) => {
                                 if let Err(reason) = self.rename(
                                     x.id.clone(),
-                                    &transaction,
+                                    transaction,
                                     params,
                                     telemetry_event.activity_key.clone(),
                                 ) {
@@ -2822,7 +2823,7 @@ impl Server {
                             params, &x.id,
                         )
                     {
-                        let response = match self.signature_help(&transaction, params) {
+                        let response = match self.signature_help(transaction, params) {
                             Ok(response) => response,
                             Err(reason) => {
                                 telemetry_event.set_empty_response_reason(reason);
@@ -2838,7 +2839,7 @@ impl Server {
                         )
                     {
                         let response =
-                            match self.hover(&transaction, params.params, params.verbosity_level) {
+                            match self.hover(transaction, params.params, params.verbosity_level) {
                                 Ok(response) => response,
                                 Err(reason) => {
                                     telemetry_event.set_empty_response_reason(reason);
@@ -2857,7 +2858,7 @@ impl Server {
                             params, &x.id,
                         )
                     {
-                        let response = match self.inlay_hints(&transaction, params) {
+                        let response = match self.inlay_hints(transaction, params) {
                             Ok(response) => response,
                             Err(reason) => {
                                 telemetry_event.set_empty_response_reason(reason);
@@ -2872,7 +2873,7 @@ impl Server {
                             params, &x.id,
                         )
                     {
-                        let hint = self.inlay_hint_resolve(&transaction, params);
+                        let hint = self.inlay_hint_resolve(transaction, params);
                         self.send_response(new_response(x.id, Ok(hint)));
                     }
                 } else if let Some(params) = as_request::<OverrideCodeLensRequest>(&x) {
@@ -2903,7 +2904,7 @@ impl Server {
                         )
                     {
                         self.set_file_stats(params.text_document.uri.clone(), telemetry_event);
-                        let response = match self.code_lens(&transaction, params) {
+                        let response = match self.code_lens(transaction, params) {
                             Ok(response) => response,
                             Err(reason) => {
                                 telemetry_event.set_empty_response_reason(reason);
@@ -2919,7 +2920,7 @@ impl Server {
                         )
                         && let Err(error) = self.resolve_code_lens(
                             x.id.clone(),
-                            &transaction,
+                            transaction,
                             &params,
                             telemetry_event.activity_key.clone(),
                         )
@@ -2935,7 +2936,7 @@ impl Server {
                             params, &x.id,
                         )
                     {
-                        let response = match self.semantic_tokens_full(&transaction, params) {
+                        let response = match self.semantic_tokens_full(transaction, params) {
                             Ok(response) => response,
                             Err(reason) => {
                                 telemetry_event.set_empty_response_reason(reason);
@@ -2950,7 +2951,7 @@ impl Server {
                             params, &x.id,
                         )
                     {
-                        let response = match self.semantic_tokens_full_delta(&transaction, params) {
+                        let response = match self.semantic_tokens_full_delta(transaction, params) {
                             Ok(response) => response,
                             Err(reason) => {
                                 telemetry_event.set_empty_response_reason(reason);
@@ -2965,7 +2966,7 @@ impl Server {
                             params, &x.id,
                         )
                     {
-                        let response = match self.semantic_tokens_ranged(&transaction, params) {
+                        let response = match self.semantic_tokens_ranged(transaction, params) {
                             Ok(response) => response,
                             Err(reason) => {
                                 telemetry_event.set_empty_response_reason(reason);
@@ -2980,7 +2981,7 @@ impl Server {
                             params, &x.id,
                         )
                     {
-                        let response = match self.document_symbol(&transaction, params) {
+                        let response = match self.document_symbol(transaction, params) {
                             Ok(response) => response,
                             Err(reason) => {
                                 telemetry_event.set_empty_response_reason(reason);
@@ -2999,7 +3000,7 @@ impl Server {
                             x.id,
                             Ok(WorkspaceSymbolResponse::SymbolInformationList(
                                 self.workspace_symbols(
-                                    &transaction,
+                                    transaction,
                                     &params.query,
                                     telemetry,
                                     telemetry_event,
@@ -3013,7 +3014,7 @@ impl Server {
                             params, &x.id,
                         )
                     {
-                        let mut report = self.document_diagnostics(&transaction, params);
+                        let mut report = self.document_diagnostics(transaction, params);
                         if self.diagnostic_markdown_support {
                             apply_markdown_to_document_report(&mut report);
                         }
@@ -3037,7 +3038,7 @@ impl Server {
                         transaction.reset_cancellation();
                         self.send_response(new_response(
                             x.id,
-                            Ok(self.provide_type(&mut transaction, params)),
+                            Ok(self.provide_type(transaction, params)),
                         ));
                     }
                 } else if let Some(params) = as_request::<WillRenameFilesRequest>(&x) {
@@ -3057,7 +3058,7 @@ impl Server {
                         self.send_response(new_response(
                             x.id,
                             Ok(self.will_rename_files(
-                                &transaction,
+                                transaction,
                                 params,
                                 supports_document_changes,
                             )),
@@ -3069,7 +3070,7 @@ impl Server {
                             params, &x.id,
                         )
                     {
-                        let result = match self.folding_ranges(&transaction, params) {
+                        let result = match self.folding_ranges(transaction, params) {
                             Ok(response) => response.unwrap_or_default(),
                             Err(reason) => {
                                 telemetry_event.set_empty_response_reason(reason);
@@ -3084,7 +3085,7 @@ impl Server {
                             params, &x.id,
                         )
                     {
-                        let response = match self.selection_ranges(&transaction, params) {
+                        let response = match self.selection_ranges(transaction, params) {
                             Ok(response) => response,
                             Err(reason) => {
                                 telemetry_event.set_empty_response_reason(reason);
@@ -3099,7 +3100,7 @@ impl Server {
                             params, &x.id,
                         )
                     {
-                        let response = match self.prepare_call_hierarchy(&transaction, params) {
+                        let response = match self.prepare_call_hierarchy(transaction, params) {
                             Ok(response) => response,
                             Err(reason) => {
                                 telemetry_event.set_empty_response_reason(reason);
@@ -3115,7 +3116,7 @@ impl Server {
                         )
                         && let Err(reason) = self.async_call_hierarchy_incoming_calls(
                             x.id.clone(),
-                            &transaction,
+                            transaction,
                             params,
                             telemetry_event.activity_key.clone(),
                         )
@@ -3130,7 +3131,7 @@ impl Server {
                         )
                         && let Err(reason) = self.async_call_hierarchy_outgoing_calls(
                             x.id.clone(),
-                            &transaction,
+                            transaction,
                             params,
                             telemetry_event.activity_key.clone(),
                         )
@@ -3144,7 +3145,7 @@ impl Server {
                             params, &x.id,
                         )
                     {
-                        let response = match self.prepare_type_hierarchy(&transaction, params) {
+                        let response = match self.prepare_type_hierarchy(transaction, params) {
                             Ok(response) => response,
                             Err(reason) => {
                                 telemetry_event.set_empty_response_reason(reason);
@@ -3160,7 +3161,7 @@ impl Server {
                         )
                         && let Err(reason) = self.async_type_hierarchy_supertypes(
                             x.id.clone(),
-                            &transaction,
+                            transaction,
                             params,
                             telemetry_event.activity_key.clone(),
                         )
@@ -3175,7 +3176,7 @@ impl Server {
                         )
                         && let Err(reason) = self.async_type_hierarchy_subtypes(
                             x.id.clone(),
-                            &transaction,
+                            transaction,
                             params,
                             telemetry_event.activity_key.clone(),
                         )
@@ -3186,7 +3187,7 @@ impl Server {
                 } else if &x.method == "pyrefly/textDocument/docstringRanges" {
                     let text_document: TextDocumentIdentifier = serde_json::from_value(x.params)?;
                     let ranges = self
-                        .docstring_ranges(&transaction, &text_document)
+                        .docstring_ranges(transaction, &text_document)
                         .unwrap_or_default();
                     self.send_response(new_response(x.id, Ok(ranges)));
                 } else if x.method == TypeErrorDisplayStatusRequest::METHOD.as_str() {
@@ -3238,7 +3239,7 @@ impl Server {
                         handles.remove(&request_id_for_cancel);
                     }
                 }
-                ide_transaction_manager.save(transaction, telemetry_event);
+                ide_transaction_manager.save(request_transaction, telemetry_event);
             }
         }
         Ok(ProcessEvent::Continue)
