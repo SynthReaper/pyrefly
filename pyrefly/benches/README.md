@@ -2,7 +2,8 @@
 
 Real-world benchmarks over a large, pinned PyTorch checkout (15k+ Python files)
 across all cores. They cover interactive LSP latency (`cold_start`,
-`error_propagation`, `workspace_symbol`, `semantic_tokens`, `rename`), cold whole-project batch throughput
+`error_propagation`, `workspace_symbol`, `semantic_tokens`, `rename`,
+`replaced_imports`), cold whole-project batch throughput
 (`full_check`), and cold whole-project indexing (`indexed_memory`). A separate
 `pytorch_memory` target reports the memory that index holds, for the reason in
 its section below.
@@ -59,6 +60,12 @@ per bench:
   `torch/_inductor/ir.py` once, then measures warm
   `textDocument/semanticTokens/full` requests on it. Criterion id
   `pytorch/semantic_tokens_full`.
+- `pytorch/replaced_imports.rs` — the replaced-imports benchmark. Opens and
+  checks `torch/_inductor/ir.py`, then measures warm hovers on `Expr` from
+  `sympy`, which the pin's config replaces with `Any`. It runs once with the
+  `ideTypesForReplacedImports` initialization option off and once on, when the
+  hover reads the replacement-free `State`. Criterion ids
+  `pytorch_replaced_imports/hover_off` and `pytorch_replaced_imports/hover_on`.
 - `pytorch/rename.rs` — the rename benchmark. Fully indexes the checkout once,
   then measures warm `textDocument/rename` requests on symbols that cover the
   kinds of cross-file rename: a function, a module attribute, an overridden
@@ -92,6 +99,18 @@ measurement is corpus-independent and lives in the `pyrefly_bench_harness`
 crate, so reports over other corpora (see `facebook/benches/ig_indexed_memory.rs`)
 share it — each corpus supplies only its own root.
 
+`benches/pytorch_replaced_imports_memory/main.rs` — buck
+`pytorch_replaced_imports_memory_bench`, cargo bench
+`pytorch_replaced_imports_memory`. Opens `torch/_inductor/ir.py`,
+`scheduler.py`, `lowering.py`, `codegen/triton.py` and
+`fx/experimental/symbolic_shapes.py` one after another, and hovers on a `sympy`
+name in each. It prints the RSS after each file is opened and checked, and after
+its first hover. Its first argument picks the mode: `on` (default,
+`ideTypesForReplacedImports` on), `off` (the option off, the baseline), or
+`no-replacements` (the option off and the import replacements removed from the
+config, so that the checker `State` solves `sympy` itself). Run each mode in its
+own process; it is a separate target for the same reason as `pytorch_memory`.
+
 ## Running
 
 **Build mode matters:** always build optimized or the numbers are meaningless.
@@ -119,6 +138,7 @@ buck2 run @fbcode//mode/opt fbcode//pyrefly/pyrefly:pytorch_bench -- --bench ind
 PYREFLY_LOG=off buck2 run @fbcode//mode/opt fbcode//pyrefly/pyrefly:pytorch_bench -- --bench workspace_symbol_init
 PYREFLY_LOG=off buck2 run @fbcode//mode/opt fbcode//pyrefly/pyrefly:pytorch_bench -- --bench semantic_tokens_full
 PYREFLY_LOG=off buck2 run @fbcode//mode/opt fbcode//pyrefly/pyrefly:pytorch_bench -- --bench pytorch_rename
+PYREFLY_LOG=off buck2 run @fbcode//mode/opt fbcode//pyrefly/pyrefly:pytorch_bench -- --bench pytorch_replaced_imports
 cargo bench --bench pytorch -- cold_start
 cargo bench --bench pytorch -- error_propagation
 cargo bench --bench pytorch -- full_check
@@ -126,10 +146,15 @@ cargo bench --bench pytorch -- indexed_memory
 PYREFLY_LOG=off cargo bench --bench pytorch -- workspace_symbol_init
 PYREFLY_LOG=off cargo bench --bench pytorch -- semantic_tokens_full
 PYREFLY_LOG=off cargo bench --bench pytorch -- pytorch_rename
+PYREFLY_LOG=off cargo bench --bench pytorch -- pytorch_replaced_imports
 
 # The memory report — its own target, so that it gets a clean process
 buck2 run @fbcode//mode/opt fbcode//pyrefly/pyrefly:pytorch_memory_bench
 cargo bench --bench pytorch_memory
+buck2 run @fbcode//mode/opt fbcode//pyrefly/pyrefly:pytorch_replaced_imports_memory_bench -- on
+buck2 run @fbcode//mode/opt fbcode//pyrefly/pyrefly:pytorch_replaced_imports_memory_bench -- off
+buck2 run @fbcode//mode/opt fbcode//pyrefly/pyrefly:pytorch_replaced_imports_memory_bench -- no-replacements
+cargo bench --bench pytorch_replaced_imports_memory -- on
 ```
 
 Useful flags — append after `--` for buck, pass directly for cargo:

@@ -28,9 +28,17 @@ use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 
+use lsp_types::Uri;
 use pyrefly::library::library::library::library::IndexingMode;
 use pyrefly::library::library::library::library::LspArgs;
+use pyrefly_lsp_test::object_model::InitializeSettings;
+use pyrefly_lsp_test::object_model::LspInteraction;
+use pyrefly_lsp_test::object_model::LspInteractionArgs;
+use pyrefly_util::telemetry::NoTelemetry;
+use pyrefly_util::thread_pool::ThreadCount;
+use serde_json::json;
 
 /// PyTorch repo the OSS bench clones its pinned input from.
 const PYTORCH_REPO: &str = "https://github.com/pytorch/pytorch.git";
@@ -40,6 +48,15 @@ const PYTORCH_PIN_BZL: &str = include_str!("../pytorch_pin.bzl");
 
 /// File deep in the import graph the benchmarks navigate from / propagate to.
 pub const BACKWARD: &str = "torch/distributed/pipelining/_backward.py";
+
+/// Large file that imports `sympy`, which the pin's `pyrefly.toml` replaces with
+/// `Any` (`replace-imports-with-any`).
+pub const IR: &str = "torch/_inductor/ir.py";
+
+/// Position of `Expr` in `ir.py`'s `from sympy import Expr, Integer, Symbol`
+/// (0-indexed), a name from a replaced module.
+pub const SYMPY_EXPR_LINE: u32 = 41;
+pub const SYMPY_EXPR_COL: u32 = 18;
 
 /// Manual override pointing the benchmarks at an existing checkout, taking
 /// precedence over every other source.
@@ -105,6 +122,28 @@ fn buck_resource_root() -> Option<PathBuf> {
 
 #[cfg(not(fbcode_build))]
 fn buck_resource_root() -> Option<PathBuf> {
+    None
+}
+
+/// Directory that holds the `sympy` sources, which [`open_ir`] adds to the search
+/// path so that the replacement-free `State` can solve `sympy`. Buck supplies them as
+/// a resource of the benchmark target. Elsewhere this is `None`, and `sympy` must be
+/// installed in the interpreter that Pyrefly finds.
+#[cfg(fbcode_build)]
+fn sympy_root() -> Option<PathBuf> {
+    let root = buck_resources::get("pyrefly/pyrefly/sympy-src")
+        .expect("the benchmark target declares sympy-src as a resource")
+        .join("lib/python");
+    assert!(
+        root.join("sympy/__init__.py").exists(),
+        "the sympy-src resource at {} has no sympy package",
+        root.display(),
+    );
+    Some(root)
+}
+
+#[cfg(not(fbcode_build))]
+fn sympy_root() -> Option<PathBuf> {
     None
 }
 
@@ -194,4 +233,85 @@ pub fn pytorch_root_or_skip() -> Option<PathBuf> {
         );
     }
     root
+}
+
+/// A warm server over all cores with [`IR`] open and checked. When
+/// `ide_types_for_replaced_imports` is set, hover and the other IDE requests that
+/// show the types of imported modules read the replacement-free `State`.
+pub fn open_ir(root: &Path, ide_types_for_replaced_imports: bool) -> LspInteraction {
+    let mut interaction = LspInteraction::new_with_args(LspInteractionArgs {
+        args: lsp_args(),
+        telemetry: Box::new(NoTelemetry),
+        thread_count: ThreadCount::AllThreads,
+        thrift_remapper: None,
+    });
+    interaction.client.set_message_logging(false);
+    interaction
+        .client
+        .set_timeouts(Duration::from_secs(120), Duration::from_secs(1800));
+    interaction.set_root(root.to_path_buf());
+    interaction
+        .initialize(InitializeSettings {
+            workspace_folders: Some(vec![(
+                "pytorch".to_owned(),
+                Uri::from_file_path(root).unwrap(),
+            )]),
+            configuration: Some(
+                sympy_root().map(|root| json!([{"pyrefly": {"extraPaths": [root]}}])),
+            ),
+            initialization_options: Some(
+                json!({"ideTypesForReplacedImports": ide_types_for_replaced_imports}),
+            ),
+            ..Default::default()
+        })
+        .unwrap();
+    open_and_check(&interaction, IR);
+    interaction
+}
+
+/// Open a file and wait for its first diagnostics so the checker `State` has
+/// processed the file before the benchmark measures the routed hover.
+pub fn open_and_check(interaction: &LspInteraction, file: &'static str) {
+    interaction.client.did_open(file);
+    interaction
+        .client
+        .diagnostic(file)
+        .expect_response_with(|_| true)
+        .unwrap();
+}
+
+/// Hover on `Expr` in [`IR`]. With the replacement-free `State`, the hover shows
+/// the real `sympy` class rather than `Unknown`.
+pub fn hover_sympy_expr(interaction: &LspInteraction, ide_types_for_replaced_imports: bool) {
+    hover_replaced_import(
+        interaction,
+        IR,
+        SYMPY_EXPR_LINE,
+        SYMPY_EXPR_COL,
+        ide_types_for_replaced_imports,
+    );
+}
+
+/// Hover on an imported `sympy` name and check whether the replacement-free
+/// `State` shows its real type.
+pub fn hover_replaced_import(
+    interaction: &LspInteraction,
+    file: &'static str,
+    line: u32,
+    column: u32,
+    ide_types_for_replaced_imports: bool,
+) {
+    interaction
+        .client
+        .hover(file, line, column)
+        .expect_hover_response_with_markup(|value| {
+            let value = value.unwrap_or_else(|| panic!("no hover at {file}:{line}:{column}"));
+            assert_eq!(
+                !value.contains("Unknown"),
+                ide_types_for_replaced_imports,
+                "unexpected hover at {file}:{line}:{column} (is `sympy` installed?): {value}",
+            );
+            true
+        })
+        .unwrap();
 }

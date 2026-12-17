@@ -46,6 +46,10 @@ name = "pytorch_memory"
 harness = false
 
 [[bench]]
+name = "pytorch_replaced_imports_memory"
+harness = false
+
+[[bench]]
 name = "tsp"
 harness = false
 
