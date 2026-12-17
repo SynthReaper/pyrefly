@@ -504,7 +504,14 @@ fn hover_and_signature_help_for_transitive_replace_imports_with_any() {
         .client
         .signature_help("main.py", 3, 8)
         .expect_response_with(|help| {
-            help.is_some_and(|h| h.signatures.iter().any(|sig| sig.label.contains("n: int")))
+            help.is_some_and(|h| {
+                h.signatures.iter().any(|sig| {
+                    sig.label.contains("n: int")
+                        && serde_json::to_string(&sig.documentation)
+                            .unwrap()
+                            .contains("checked as Any")
+                })
+            })
         })
         .unwrap();
 
@@ -665,5 +672,50 @@ fn hover_compares_with_edited_buffer_during_recheck() {
         .unwrap();
 
     interaction.continue_recheck();
+    interaction.shutdown().unwrap();
+}
+
+/// Type checking gives one `Any` signature for a replaced callee, so every overload that the
+/// replacement-free `State` shows needs the note, not only the first.
+#[test]
+fn signature_help_marks_every_overload_of_a_replaced_callee() {
+    let root = TempDir::new().unwrap();
+    fs::create_dir_all(root.path().join("site_packages/tablelib")).unwrap();
+    fs::write(
+        root.path().join("pyrefly.toml"),
+        "search-path = [\".\"]\nsite-packages-path = [\"site_packages\"]\nreplace-imports-with-any = [\"tablelib\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("site_packages/tablelib/__init__.py"),
+        "from typing import overload\n\n@overload\ndef read(x: int) -> int: ...\n@overload\ndef read(x: str) -> str: ...\ndef read(x): return x\n",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("main.py"),
+        "import tablelib\n\ntablelib.read(1)\n",
+    )
+    .unwrap();
+
+    let mut interaction = LspInteraction::new();
+    interaction.set_root(root.path().to_path_buf());
+    interaction
+        .initialize(ide_types_for_replaced_imports())
+        .unwrap();
+    interaction.client.did_open("main.py");
+    interaction
+        .client
+        .signature_help("main.py", 2, 14)
+        .expect_response_with(|help| {
+            help.is_some_and(|h| {
+                h.signatures.len() == 2
+                    && h.signatures.iter().all(|sig| {
+                        serde_json::to_string(&sig.documentation)
+                            .unwrap()
+                            .contains("checked as Any")
+                    })
+            })
+        })
+        .unwrap();
     interaction.shutdown().unwrap();
 }

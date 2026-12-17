@@ -99,6 +99,7 @@ use lsp_types::DocumentSymbolParams;
 use lsp_types::DocumentSymbolProvider;
 use lsp_types::DocumentSymbolRequest;
 use lsp_types::DocumentSymbolResponse;
+use lsp_types::Documentation;
 use lsp_types::ExitNotification;
 use lsp_types::FileEvent;
 use lsp_types::FileSystemWatcher;
@@ -1245,6 +1246,37 @@ fn mark_checked_as_completions(
             Some(text) => format!("{text} ({note})"),
             None => note,
         });
+    }
+}
+
+/// Puts the note at the start of the documentation of each signature that type checking does
+/// not give. Each signature is compared with the checker signature at the same overload
+/// position.
+fn mark_checked_as_signatures(help: &mut SignatureHelp, checker: Option<SignatureHelp>) {
+    let checker_labels: Vec<String> = checker
+        .map(|checker| checker.signatures.into_iter().map(|s| s.label).collect())
+        .unwrap_or_default();
+    for (index, signature) in help.signatures.iter_mut().enumerate() {
+        if checker_labels.contains(&signature.label) {
+            continue;
+        }
+        // Type checking gives one signature for a callee it sees as `Any`, so an overload past
+        // the end of `checker_labels` is checked as the first one.
+        let note = checked_as(
+            checker_labels
+                .get(index)
+                .or(checker_labels.first())
+                .map_or("Any", String::as_str),
+        );
+        let documentation = match signature.documentation.take() {
+            None => String::new(),
+            Some(Documentation::String(text)) => format!("\n\n---\n{text}"),
+            Some(Documentation::MarkupContent(markup)) => format!("\n\n---\n{}", markup.value),
+        };
+        signature.documentation = Some(Documentation::MarkupContent(MarkupContent {
+            kind: MarkupKind::Markdown,
+            value: format!("`{note}`{documentation}"),
+        }));
     }
 }
 
@@ -2907,13 +2939,19 @@ impl Server {
                             params, &x.id,
                         )
                     {
-                        let response = match self.signature_help(transaction, params) {
+                        let mut response = match self.signature_help(transaction, params.clone()) {
                             Ok(response) => response,
                             Err(reason) => {
                                 telemetry_event.set_empty_response_reason(reason);
                                 None
                             }
                         };
+                        if let Some(checker) = &checker_view
+                            && let Some(help) = &mut response
+                            && let Ok(checker) = self.signature_help(checker, params)
+                        {
+                            mark_checked_as_signatures(help, checker);
+                        }
                         self.send_response(new_response(x.id, Ok(response)));
                     }
                 } else if let Some(params) = as_request::<HoverRequestWithVerbosity>(&x) {
