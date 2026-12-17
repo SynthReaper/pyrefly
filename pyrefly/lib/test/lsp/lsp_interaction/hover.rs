@@ -6,14 +6,21 @@
  */
 
 use std::fs;
+use std::sync::Arc;
 
+use crossbeam_channel::Receiver;
 use lsp_types::Uri;
 use pyrefly_lsp_test::object_model::InitializeSettings;
 use pyrefly_lsp_test::object_model::LspInteraction;
+use pyrefly_lsp_test::object_model::LspInteractionArgs;
+use pyrefly_lsp_test::object_model::RecordedTelemetryEvent;
+use pyrefly_lsp_test::object_model::TestTelemetry;
 use serde_json::json;
 use tempfile::TempDir;
 
 use crate::test::lsp::lsp_interaction::util::ide_types_for_replaced_imports;
+use crate::test::lsp::lsp_interaction::util::wait_for_disk_invalidation;
+use crate::test::lsp::lsp_interaction::util::wait_for_watcher_invalidation;
 use crate::test::util::get_test_files_root;
 
 #[test]
@@ -724,5 +731,201 @@ fn signature_help_marks_every_overload_of_a_replaced_callee() {
             })
         })
         .unwrap();
+    interaction.shutdown().unwrap();
+}
+
+/// Starts a server with the replacement-free `State` and file watching on, for a root whose
+/// `pyrefly.toml` replaces `tablelib` imports and whose files the caller has already written.
+/// The receiver reports when the server applies an input change to both `State`s.
+fn replaced_library_server(
+    root: &TempDir,
+) -> (LspInteraction, Receiver<Arc<RecordedTelemetryEvent>>) {
+    let telemetry = TestTelemetry::new();
+    let telemetry_events = telemetry.subscribe();
+    let mut interaction = LspInteraction::new_with_args(LspInteractionArgs {
+        telemetry: Box::new(telemetry),
+        ..Default::default()
+    });
+    interaction.set_root(root.path().to_path_buf());
+    interaction
+        .initialize(InitializeSettings {
+            file_watch: true,
+            ..ide_types_for_replaced_imports()
+        })
+        .unwrap();
+    interaction.client.did_open("main.py");
+    (interaction, telemetry_events)
+}
+
+/// Writes `pyrefly.toml`, which replaces `tablelib` imports and reads site packages from
+/// `site_packages`, and the given files under `root`.
+fn write_replaced_library_files(root: &TempDir, files: &[(&str, &str)]) {
+    fs::write(
+        root.path().join("pyrefly.toml"),
+        "search-path = [\".\"]\nsite-packages-path = [\"site_packages\"]\nreplace-imports-with-any = [\"tablelib.*\"]\n",
+    )
+    .unwrap();
+    for (path, contents) in files {
+        let path = root.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+}
+
+/// Checks that hover on the call `head(1)` on line 3 of `main.py` satisfies `check`.
+fn expect_head_hover(interaction: &LspInteraction, check: impl Fn(Option<&str>) -> bool) {
+    interaction
+        .client
+        .hover("main.py", 2, 1)
+        .expect_hover_response_with_markup(check)
+        .unwrap();
+}
+
+/// The replacement-free `State` keeps what routed requests solved, so every disk change to a
+/// replaced module, from `didSave` or from a file watcher, must reach it as well as the checker
+/// `State`.
+#[test]
+fn hover_on_replaced_import_sees_disk_changes() {
+    let root = TempDir::new().unwrap();
+    let library = "site_packages/tablelib/__init__.py";
+    write_replaced_library_files(
+        &root,
+        &[
+            (library, "def head(n: int) -> None: ...\n"),
+            ("main.py", "from tablelib import head\n\nhead(1)\n"),
+        ],
+    );
+    let (interaction, telemetry_events) = replaced_library_server(&root);
+    expect_head_hover(&interaction, |text| {
+        text.is_some_and(|t| t.contains("n: int"))
+    });
+
+    fs::write(root.path().join(library), "def head(n: str) -> None: ...\n").unwrap();
+    interaction.client.did_save(library);
+    wait_for_disk_invalidation(&telemetry_events);
+    expect_head_hover(&interaction, |text| {
+        text.is_some_and(|t| t.contains("n: str"))
+    });
+
+    fs::write(
+        root.path().join(library),
+        "def head(n: bytes) -> None: ...\n",
+    )
+    .unwrap();
+    interaction.client.file_modified(library);
+    wait_for_watcher_invalidation(&telemetry_events);
+    expect_head_hover(&interaction, |text| {
+        text.is_some_and(|t| t.contains("n: bytes"))
+    });
+
+    interaction.shutdown().unwrap();
+}
+
+/// A change to a module that the replaced module imports must also reach the replacement-free
+/// `State`, which is the only `State` that solves either module.
+#[test]
+fn hover_on_replaced_import_sees_changes_to_its_dependencies() {
+    let root = TempDir::new().unwrap();
+    let implementation = "site_packages/tablelib/_impl.py";
+    write_replaced_library_files(
+        &root,
+        &[
+            (
+                "site_packages/tablelib/__init__.py",
+                "from tablelib._impl import head\n",
+            ),
+            (implementation, "def head(n: int) -> None: ...\n"),
+            ("main.py", "from tablelib import head\n\nhead(1)\n"),
+        ],
+    );
+    let (interaction, telemetry_events) = replaced_library_server(&root);
+    expect_head_hover(&interaction, |text| {
+        text.is_some_and(|t| t.contains("n: int"))
+    });
+
+    fs::write(
+        root.path().join(implementation),
+        "def head(n: str) -> None: ...\n",
+    )
+    .unwrap();
+    interaction.client.file_modified(implementation);
+    wait_for_watcher_invalidation(&telemetry_events);
+    expect_head_hover(&interaction, |text| {
+        text.is_some_and(|t| t.contains("n: str"))
+    });
+
+    interaction.shutdown().unwrap();
+}
+
+/// Creating and deleting a replaced module changes which modules exist, so the replacement-free
+/// `State` must drop what it found before, not only what it loaded.
+#[test]
+fn hover_on_replaced_import_sees_created_and_deleted_modules() {
+    let root = TempDir::new().unwrap();
+    let library = "site_packages/tablelib/extra.py";
+    write_replaced_library_files(
+        &root,
+        &[
+            ("site_packages/tablelib/__init__.py", ""),
+            ("main.py", "from tablelib.extra import head\n\nhead(1)\n"),
+        ],
+    );
+    let (interaction, telemetry_events) = replaced_library_server(&root);
+    expect_head_hover(&interaction, |text| {
+        text.is_none_or(|t| !t.contains("n: int"))
+    });
+
+    fs::write(root.path().join(library), "def head(n: int) -> None: ...\n").unwrap();
+    interaction.client.file_created(library);
+    wait_for_watcher_invalidation(&telemetry_events);
+    expect_head_hover(&interaction, |text| {
+        text.is_some_and(|t| t.contains("n: int"))
+    });
+
+    fs::remove_file(root.path().join(library)).unwrap();
+    interaction.client.file_deleted(library);
+    wait_for_watcher_invalidation(&telemetry_events);
+    expect_head_hover(&interaction, |text| {
+        text.is_none_or(|t| !t.contains("n: int"))
+    });
+
+    interaction.shutdown().unwrap();
+}
+
+/// The replacement-free `State` builds its configs from the same files as the checker `State`, so a
+/// config change that moves the site packages must reach it too.
+#[test]
+fn hover_on_replaced_import_sees_config_changes() {
+    let root = TempDir::new().unwrap();
+    write_replaced_library_files(
+        &root,
+        &[
+            (
+                "site_packages/tablelib/__init__.py",
+                "def head(n: int) -> None: ...\n",
+            ),
+            (
+                "other_site_packages/tablelib/__init__.py",
+                "def head(n: str) -> None: ...\n",
+            ),
+            ("main.py", "from tablelib import head\n\nhead(1)\n"),
+        ],
+    );
+    let (interaction, telemetry_events) = replaced_library_server(&root);
+    expect_head_hover(&interaction, |text| {
+        text.is_some_and(|t| t.contains("n: int"))
+    });
+
+    fs::write(
+        root.path().join("pyrefly.toml"),
+        "search-path = [\".\"]\nsite-packages-path = [\"other_site_packages\"]\nreplace-imports-with-any = [\"tablelib.*\"]\n",
+    )
+    .unwrap();
+    interaction.client.file_modified("pyrefly.toml");
+    wait_for_watcher_invalidation(&telemetry_events);
+    expect_head_hover(&interaction, |text| {
+        text.is_some_and(|t| t.contains("n: str"))
+    });
+
     interaction.shutdown().unwrap();
 }

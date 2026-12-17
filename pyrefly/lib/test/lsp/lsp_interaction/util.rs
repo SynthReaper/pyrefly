@@ -160,6 +160,20 @@ pub(crate) fn wait_for_disk_invalidation(telemetry_events: &Receiver<Arc<Recorde
     }
 }
 
+/// Waits until the server has applied a file watcher event.
+pub(crate) fn wait_for_watcher_invalidation(
+    telemetry_events: &Receiver<Arc<RecordedTelemetryEvent>>,
+) {
+    while !matches!(
+        telemetry_events
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the server should apply the file watcher event within 30 seconds")
+            .event
+            .kind,
+        TelemetryEventKind::InvalidateFind
+    ) {}
+}
+
 /// Settings that turn on the replacement-free `State` for IDE requests.
 pub(crate) fn ide_types_for_replaced_imports() -> InitializeSettings {
     InitializeSettings {
