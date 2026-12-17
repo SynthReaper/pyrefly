@@ -8,6 +8,7 @@
 // @lint-ignore-every SPELL
 
 use std::cell::LazyCell;
+use std::iter::successors;
 use std::sync::LazyLock;
 
 use dupe::Dupe;
@@ -28,6 +29,8 @@ use pyrefly_python::ignore::Tool;
 use pyrefly_python::ignore::TypeIgnoreUnknownTagBehavior;
 use pyrefly_python::module::Module;
 use pyrefly_python::module::TextRangeWithModule;
+use pyrefly_python::module_name::ModuleName;
+use pyrefly_python::qname::QName;
 use pyrefly_python::short_identifier::ShortIdentifier;
 use pyrefly_python::symbol_kind::SymbolKind;
 use pyrefly_types::callable::Callable;
@@ -100,8 +103,16 @@ struct HoverValue {
     pub(crate) type_sources: Vec<String>,
     pub(crate) display: Option<String>,
     pub(crate) show_go_to_links: bool,
-    /// How type checking displays the hovered type, when it differs from `type_`.
-    pub(crate) checker_type: Option<String>,
+    pub(crate) checked_as: Option<CheckedAs>,
+}
+
+/// How type checking sees the hovered type, when it differs from the type that hover shows.
+struct CheckedAs {
+    /// How type checking displays the hovered type.
+    checker_type: String,
+    /// The import replacement option and pattern that make type checking see the hovered type
+    /// as `Any`, when one matches.
+    replacement: Option<(&'static str, String)>,
 }
 
 /// Hover contents and whether another verbosity request can reveal more detail.
@@ -335,11 +346,19 @@ impl HoverValue {
             .as_ref()
             .map(|acc| format!("\n---\n**Property accessors**\n{acc}"))
             .unwrap_or_default();
+        let replacement_formatted = self
+            .checked_as
+            .as_ref()
+            .and_then(|checked_as| checked_as.replacement.as_ref())
+            .map(|(option, pattern)| {
+                format!("\n\n---\nChecked as `Any` by `{option} = [\"{pattern}\"]`")
+            })
+            .unwrap_or_default();
 
         let code = format!("{kind_formatted}{name_formatted}{type_display}");
-        let code = match &self.checker_type {
+        let code = match &self.checked_as {
             None => code,
-            Some(checker_type) => {
+            Some(CheckedAs { checker_type, .. }) => {
                 // The note goes on the first line, next to the name, so that a multi-line
                 // signature keeps its layout.
                 let note = format!("  # {}", checked_as(checker_type));
@@ -354,13 +373,14 @@ impl HoverValue {
             contents: Contents::MarkupContent(MarkupContent {
                 kind: MarkupKind::Markdown,
                 value: format!(
-                    "```python\n{}\n```{}{}{}{}{}",
+                    "```python\n{}\n```{}{}{}{}{}{}",
                     code,
                     accessors_formatted,
                     type_source_formatted,
                     docstring_formatted,
                     parameter_docs_formatted,
-                    symbol_def_formatted
+                    symbol_def_formatted,
+                    replacement_formatted
                 ),
             }),
             range: self.range,
@@ -1743,14 +1763,6 @@ pub(crate) fn get_hover_with_verbosity(
     let Some(type_) = resolve_hovered_type(transaction, handle, callee, position) else {
         return keyword_hover;
     };
-    let checker_type = checker.and_then(|checker| {
-        let display = |transaction: &Transaction, ty: Type| {
-            ty.display_with(&transaction.type_env(handle)).to_string()
-        };
-        let checker_type = display(checker, checker.get_type_at(handle, position)?);
-        let ty = transaction.get_type_at(handle, position)?;
-        (display(transaction, ty) != checker_type).then_some(checker_type)
-    });
 
     // Binary operators, boolean operators, and `not` highlight their enclosing expression.
     // `a and b and c` is a single flat BoolOp, so any operator highlights the whole chain.
@@ -1818,6 +1830,38 @@ pub(crate) fn get_hover_with_verbosity(
                 })
             })
     };
+    let checked_as = checker.and_then(|checker| {
+        let display = |transaction: &Transaction, ty: &Type| {
+            ty.display_with(&transaction.type_env(handle)).to_string()
+        };
+        let checker_type = display(checker, &checker.get_type_at(handle, position)?);
+        let ty = transaction.get_type_at(handle, position)?;
+        if display(transaction, &ty) == checker_type {
+            return None;
+        }
+        // A replacement pattern matched the module that defines the hovered name or its type, or
+        // a package that contains that module. The hovered file's own module is not an import,
+        // so no pattern that matches it explains the difference.
+        let replacement = checker.get_config(handle).and_then(|config| {
+            definition
+                .as_ref()
+                .map(|item| item.module.name())
+                .into_iter()
+                .chain(
+                    ty.qname(&transaction.type_env(handle))
+                        .map(QName::module_name),
+                )
+                .filter(|module| *module != handle.module())
+                .find_map(|module| {
+                    successors(Some(module), ModuleName::parent)
+                        .find_map(|module| config.import_replacement(Some(handle.path()), module))
+                })
+        });
+        Some(CheckedAs {
+            checker_type,
+            replacement,
+        })
+    });
     let interface_docstring = definition.as_ref().and_then(|executable| {
         if keyword_argument_identifier.is_some() {
             return None;
@@ -2022,7 +2066,7 @@ pub(crate) fn get_hover_with_verbosity(
         type_sources: type_sources_for_hover(transaction, handle, position),
         display: type_display,
         show_go_to_links: options.show_go_to_links,
-        checker_type,
+        checked_as,
     }
     .format(transaction, handle);
 

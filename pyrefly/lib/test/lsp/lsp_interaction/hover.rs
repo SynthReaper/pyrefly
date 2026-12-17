@@ -490,7 +490,12 @@ fn hover_and_signature_help_for_transitive_replace_imports_with_any() {
         .client
         .hover("main.py", 3, 4)
         .expect_hover_response_with_markup(|value| {
-            value.is_some_and(|text| text.contains("(method) head: def head(  # checked as Any\n"))
+            value.is_some_and(|text| {
+                text.contains("(method) head: def head(  # checked as Any\n")
+                    && text.contains(
+                        "Checked as `Any` by `replace-imports-with-any = [\"tablelib.*\"]`",
+                    )
+            })
         })
         .unwrap();
     interaction
@@ -564,7 +569,9 @@ fn hover_and_signature_help_for_replace_untyped_imports_with_any() {
             value.is_some_and(|text| {
                 text.contains("Widget")
                     && !text.contains("Unknown")
-                    && text.contains(CHECKED_AS_ANY)
+                    && text.contains(
+                        "Checked as `Any` by `replace-untyped-imports-with-any = [\"untyped_pkg.*\"]`",
+                    )
             })
         })
         .unwrap();
