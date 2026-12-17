@@ -2695,12 +2695,11 @@ use.
 
 ### `skip-interpreter-query`
 
-Skip querying any interpreters and do not do any
-[Environment Autoconfiguration](#environment-autoconfiguration). This means that
-Pyrefly will take hard-coded defaults for [`python-version`](#python-version`)
-and [`python-platform`](#python-platform), and will use an empty
-[`site-packages-path`](#site-packages-path). It's likely you'll want to override
-these to match the environment you'll be running in.
+Skip [Environment Autoconfiguration](#environment-autoconfiguration) entirely:
+Pyrefly neither reads a Python interpreter's environment from disk nor runs an interpreter
+to discover it. Explicit [`python-version`](#python-version), [`python-platform`](#python-platform),
+and [`site-packages-path`](#site-packages-path) settings still apply. If the version or platform
+is unset, Pyrefly uses its defaults. It adds no interpreter-provided import paths.
 
 **`conda-environment`, `python-interpreter-path`, `python-interpreter-find-command`,
 `fallback-python-interpreter-name`, and `skip-interpreter-query` are mutually exclusive.**
@@ -2708,6 +2707,20 @@ these to match the environment you'll be running in.
 - Type: bool
 - Default: `false`
 - Flag equivalent: `--skip-interpreter-query`
+
+<Since version="1.6.0">
+
+### `run-python-for-environment`
+
+Always run the selected Python interpreter to discover its environment, even when
+Pyrefly could read it from disk. This does not change which interpreter Pyrefly selects.
+It cannot be combined with `skip-interpreter-query`.
+
+- Type: bool
+- Default: `false`
+- Flag equivalent: `--run-python-for-environment`
+
+</Since>
 
 <Since version="1.6.0">
 
@@ -2721,6 +2734,21 @@ because checks in other environments may not include these paths.
 - Type: bool
 - Default: `false`
 - Flag equivalent: `--disable-pythonpath-warning`
+
+</Since>
+
+<Since version="1.6.0">
+
+### `disable-path-interpreter-warning`
+
+Don't warn when a project falls back to looking for Python on `PATH` during
+[Environment Autoconfiguration](#environment-autoconfiguration). Other shells might
+select a different interpreter. Disable this warning if something like Nix or direnv
+intentionally selects the project's interpreter through `PATH`.
+
+- Type: bool
+- Default: `false`
+- Flag equivalent: `--disable-path-interpreter-warning`
 
 </Since>
 
@@ -3998,11 +4026,39 @@ can fit under a single config option description.
 
 ### Environment Autoconfiguration
 
-Unless `skip-interpreter-query` is set, we'll attempt to query a Python interpreter to
-determine your [`python-platform`](#python-platform) or
-[`python-version`](#python-version) if they're unset. We also use the interpreter's
-`sys.path` to get additional [`site-packages-path`](#site-packages-path) entries. We
-search these entries after entries that you configure with CLI flags or a config file.
+Unless [`skip-interpreter-query`](#skip-interpreter-query) is set, Pyrefly discovers the selected
+Python environment. It uses the environment's [`python-platform`](#python-platform) and
+[`python-version`](#python-version) when those settings are unset, and searches the environment's
+import paths after any [`site-packages-path`](#site-packages-path) entries set by a flag or config.
+
+<Since version="1.6.0">
+
+Pyrefly can read conventional, isolated Linux virtual environments from disk without
+running Python. It still queries Python for other layouts or when startup settings
+could change the environment. Set [`run-python-for-environment`](#run-python-for-environment)
+to always query Python.
+
+#### Path configuration files
+
+Python's [`site` module](https://docs.python.org/3/library/site.html) processes `.pth`
+files in `site-packages` during startup. When reading a virtual environment from disk,
+Pyrefly reads these files in filename order and adds existing directories relative to
+`site-packages` (or uses the absolute path as written). It skips blank lines, comments,
+and duplicate paths, as Python does.
+
+A line starting with `import` followed by a space or tab runs Python code. If such a line
+refers to the search path (`sys.path`, or a `site` function such as `addsitedir`), Pyrefly
+queries the interpreter instead of guessing what the code does. Pyrefly skips other such
+lines, such as the import hooks of coverage tools and editable installs, which leave the
+search path unchanged.
+Python runs its startup hooks, then Pyrefly reads the resulting search path. This
+preserves changes such as a hook putting a directory ahead of other import locations.
+With `--verbose`, Pyrefly logs why it used the interpreter, how long the query took,
+and the names of any `.pth` files that prevented disk discovery. Omit `--verbose`
+to hide this message. Explicitly [requesting the interpreter query](#run-python-for-environment)
+also avoids the message, because there is no automatic fallback.
+
+</Since>
 
 We look for an interpreter with the following logic:
 
@@ -4043,9 +4099,9 @@ The config options we query the interpreter for are:
 
 - `python-platform`: `sys.platform`
 - `python-version`: `sys.version_info[:3]`
-- `site-packages-path`: entries from `sys.path`. Pyrefly removes the entry that is an empty
-  string, entries that contain `.zip`, entries that end in `/lib-dynload`, and any entry
-  that is equal to `sysconfig.get_path('stdlib')`.
+- `site-packages-path`: entries from `sys.path`. Pyrefly removes empty entries, `.zip`
+  archive paths, entries that end in `/lib-dynload`, and the path returned by
+  `sysconfig.get_path('stdlib')`. Actual directories with `.zip` in their names are kept.
 
 :::info
 You can run `pyrefly dump-config` and pass in your file or configuration like you would
@@ -9380,6 +9436,31 @@ The language server can do the same pruning as you work. With `baseline-auto-upd
 baseline = "baseline.json"
 baseline-auto-update = true
 ```
+
+</Since>
+
+<Since version="1.6.0">
+
+### Reporting only the errors a change adds
+
+`pyrefly check --only-introduced-in <file>` compares the current check with the saved
+output of an earlier `pyrefly check --output-format json`. It prints only the errors
+in the file that the current check does not report, matched in the configured
+`baseline-matching-mode`, and exits with a non-zero status if there are any. Errors
+that a baseline suppressed in either check are left out.
+
+For example, CI can use **base-revision retry**: it reports only the errors that a
+change adds, compared with the base revision of the change. A clean head needs only
+the first check:
+
+```
+# On the head revision.
+pyrefly check --output-format json --output head.json
+# On the base revision, if the head check failed.
+pyrefly check --only-introduced-in head.json
+```
+
+Run both commands from the same directory.
 
 </Since>
 
