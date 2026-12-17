@@ -1383,7 +1383,15 @@ fn completion_for_transitive_replace_imports_with_any() {
     interaction
         .client
         .completion("main.py", 4, 3)
-        .expect_completion_response_with(|list| list.items.iter().any(|item| item.label == "head"))
+        .expect_completion_response_with(|list| {
+            list.items.iter().any(|item| {
+                item.label == "head"
+                    && item
+                        .detail
+                        .as_deref()
+                        .is_some_and(|detail| detail.contains("(checked as Any)"))
+            })
+        })
         .unwrap();
     interaction
         .client

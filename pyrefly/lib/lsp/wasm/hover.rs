@@ -123,7 +123,7 @@ pub(crate) struct HoverOptions {
 /// type checking does not use, because type checking replaces an import with `Any`.
 /// Type checking displays an implicit `Any` as `Unknown`; the note calls it `Any`, as the
 /// configuration options do.
-fn checked_as(checker_type: &str) -> String {
+pub(crate) fn checked_as(checker_type: &str) -> String {
     match checker_type {
         "Unknown" => "checked as Any".to_owned(),
         _ => format!("checked as {checker_type}"),

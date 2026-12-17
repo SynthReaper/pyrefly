@@ -372,6 +372,7 @@ use crate::lsp::wasm::document::OpenFiles;
 use crate::lsp::wasm::document::apply_change_events;
 use crate::lsp::wasm::hover::HoverOptions;
 use crate::lsp::wasm::hover::HoverResult;
+use crate::lsp::wasm::hover::checked_as;
 use crate::lsp::wasm::hover::get_hover_with_verbosity;
 use crate::lsp::wasm::inlay_hints::ParameterHint;
 use crate::lsp::wasm::notebook::DidChangeNotebookDocumentNotification;
@@ -1206,6 +1207,45 @@ struct CompletionResolveData {
     uri: Uri,
     #[serde(flatten)]
     auto_import: AutoImportCompletionData,
+}
+
+/// Marks each completion item that type checking does not offer with the same detail.
+fn mark_checked_as_completions(
+    items: &mut [CompletionItem],
+    checker: Vec<CompletionItem>,
+    supports_label_details: bool,
+) {
+    // Completion can offer several items with the same label, such as auto-imports of one name
+    // from different modules, so each label keeps every detail that type checking gives it.
+    let mut checker_details: HashMap<String, Vec<Option<String>>> = HashMap::new();
+    for item in checker {
+        checker_details
+            .entry(item.label)
+            .or_default()
+            .push(item.detail);
+    }
+    for item in items {
+        let note = match checker_details.get(&item.label) {
+            Some(details) if details.contains(&item.detail) => continue,
+            Some(details) => checked_as(
+                details
+                    .iter()
+                    .flatten()
+                    .next()
+                    .map_or("Any", String::as_str),
+            ),
+            None => checked_as("Any"),
+        };
+        let text = if supports_label_details {
+            &mut item.label_details.get_or_insert_default().description
+        } else {
+            &mut item.detail
+        };
+        *text = Some(match text.take() {
+            Some(text) => format!("{text} ({note})"),
+            None => note,
+        });
+    }
 }
 
 pub(crate) struct Server {
@@ -2745,9 +2785,21 @@ impl Server {
                             params, &x.id,
                         )
                     {
-                        match self.completion(transaction, params) {
-                            Ok(response) => {
-                                self.send_response(new_response(x.id, Ok(response)));
+                        match self.completion(transaction, params.clone()) {
+                            Ok(mut list) => {
+                                if let Some(checker) = &checker_view
+                                    && let Ok(checker) = self.completion(checker, params)
+                                {
+                                    mark_checked_as_completions(
+                                        &mut list.items,
+                                        checker.items,
+                                        self.supports_completion_item_details(),
+                                    );
+                                }
+                                self.send_response(new_response(
+                                    x.id,
+                                    Ok(CompletionResponse::CompletionList(list)),
+                                ));
                             }
                             Err(reason) => {
                                 self.send_response(new_response(
@@ -5578,7 +5630,7 @@ impl Server {
         &self,
         transaction: &Transaction<'_>,
         params: CompletionParams,
-    ) -> Result<CompletionResponse, EmptyResponseReason> {
+    ) -> Result<CompletionList, EmptyResponseReason> {
         let uri = &params.text_document_position_params.text_document.uri;
         let (handle, lsp_config) = self.make_handle_with_lsp_analysis_config_if_enabled(
             uri,
@@ -5627,12 +5679,12 @@ impl Server {
                 .expect("a URI and auto-import data should serialize to JSON");
             }
         }
-        Ok(CompletionResponse::CompletionList(CompletionList {
+        Ok(CompletionList {
             is_incomplete,
             item_defaults: None,
             apply_kind: None,
             items,
-        }))
+        })
     }
 
     /// Adds the parameter documentation that inlay hints leave out of parameter-name hints.
