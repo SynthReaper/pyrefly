@@ -3929,7 +3929,7 @@ impl Server {
             TelemetryEventKind::InvalidateFind,
             Some(TelemetryInvalidateFindReason::SourceDbConfigChanged),
             false,
-            |t| t.invalidate_find_for_configs(invalidated_configs),
+            move |t| t.invalidate_find_for_configs(invalidated_configs.clone()),
         );
     }
 
@@ -4024,7 +4024,7 @@ impl Server {
         server: &Server,
         telemetry_event: &mut TelemetryEvent,
         open_handles: Vec<Handle>,
-        f: Option<impl FnOnce(&mut Transaction) + Send + Sync + 'static>,
+        mut f: Option<impl FnMut(&mut Transaction) + Send + Sync + 'static>,
     ) {
         // Filter to only include handles from workspaces with streaming enabled
         let streaming_handles: SmallSet<Handle> = open_handles
@@ -4059,12 +4059,12 @@ impl Server {
             .new_committable_transaction(Require::Exports, Some(subscriber));
         let invalidate_start = Instant::now();
         let has_f = f.is_some();
-        if let Some(i) = f {
-            // Mark files as dirty
-            i(transaction.as_mut());
-        } else {
-            transaction.as_mut().invalidate_config();
-        }
+        // Mark files as dirty
+        let mut invalidate = |transaction: &mut Transaction| match &mut f {
+            Some(f) => f(transaction),
+            None => transaction.invalidate_config(),
+        };
+        invalidate(transaction.as_mut());
 
         telemetry_event.set_invalidate_duration(invalidate_start.elapsed());
 
@@ -4097,7 +4097,7 @@ impl Server {
         kind: TelemetryEventKind,
         invalidate_find_reason: Option<TelemetryInvalidateFindReason>,
         rewatch: bool,
-        f: impl FnOnce(&mut Transaction) + Send + Sync + 'static,
+        f: impl FnMut(&mut Transaction) + Send + Sync + 'static,
     ) {
         let open_handles = self.get_open_file_handles();
         self.recheck_queue.queue_task(
@@ -4564,7 +4564,7 @@ impl Server {
                     .insert(path.clone(), saved);
             }
             self.invalidate(TelemetryEventKind::InvalidateDisk, None, false, move |t| {
-                t.invalidate_disk(&[path])
+                t.invalidate_disk(std::slice::from_ref(&path))
             })
         }
     }
@@ -4912,24 +4912,31 @@ impl Server {
             TelemetryEventKind::InvalidateFind,
             Some(TelemetryInvalidateFindReason::WatcherEvents),
             rewatch,
-            move |t| {
-                let events = std::mem::take(&mut *pending.lock());
-                if !events.is_empty() {
-                    // Exact registrations are monotonic, so stale path events can still arrive.
-                    let explicit_config_paths = workspaces.explicit_config_paths();
-                    let config_override_changed = events
-                        .iter()
-                        .any(|path| explicit_config_paths.contains(path));
-                    if config_override_changed {
-                        t.invalidate_config();
-                    }
-                    let config_changed = t.invalidate_events(&events);
-                    if config_override_changed || config_changed {
-                        Self::notify_type_error_display_status_changed(
-                            &sender,
-                            push_type_error_display_status,
-                            type_error_display_status_version,
-                        );
+            // The closure can run more than once: the first run takes the pending events, and later
+            // runs reuse them without notifying again.
+            {
+                let mut taken_events = None;
+                move |t| {
+                    let first_run = taken_events.is_none();
+                    let events =
+                        taken_events.get_or_insert_with(|| std::mem::take(&mut *pending.lock()));
+                    if !events.is_empty() {
+                        // Exact registrations are monotonic, so stale path events can still arrive.
+                        let explicit_config_paths = workspaces.explicit_config_paths();
+                        let config_override_changed = events
+                            .iter()
+                            .any(|path| explicit_config_paths.contains(path));
+                        if config_override_changed {
+                            t.invalidate_config();
+                        }
+                        let config_changed = t.invalidate_events(events);
+                        if first_run && (config_override_changed || config_changed) {
+                            Self::notify_type_error_display_status_changed(
+                                &sender,
+                                push_type_error_display_status,
+                                type_error_display_status_version,
+                            );
+                        }
                     }
                 }
             },
