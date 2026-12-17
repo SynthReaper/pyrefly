@@ -4078,18 +4078,22 @@ impl Server {
             }
         }
 
-        // Commit will be blocked until there are no ongoing reads.
-        // If we have some long running read jobs that can be cancelled, we should cancel them
-        // to unblock committing transactions.
-        for (_, cancellation_handle) in server.cancellation_handles.lock().drain() {
-            cancellation_handle.cancel();
-        }
+        server.cancel_requests();
 
         // We have to run, not just commit, to process updates.
         transaction.as_mut().run(&[], Require::Everything, None);
         server.commit_transaction(transaction, telemetry_event);
 
         *server.currently_streaming_diagnostics_for_handles.write() = None;
+    }
+
+    /// Commit will be blocked until there are no ongoing reads.
+    /// If we have some long running read jobs that can be cancelled, we should cancel them
+    /// to unblock committing transactions.
+    fn cancel_requests(&self) {
+        for (_, cancellation_handle) in self.cancellation_handles.lock().drain() {
+            cancellation_handle.cancel();
+        }
     }
 
     fn invalidate(
