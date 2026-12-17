@@ -16,9 +16,9 @@ fn popen_env() -> TestEnv {
         "popen_model",
         "popen_model.pyi",
         r#"
-from typing import Final, IO, Literal, overload
+from typing import Final, IO, Literal
 from typing_extensions import TypeForm
-from shape_extensions import type_lookup
+from shape_extensions import type_match, type_lookup
 
 PIPE: Final[Literal[-1]] = -1
 
@@ -29,28 +29,44 @@ type _Off = Literal[False] | None
 type _Utf8 = Literal["utf-8"]
 type _Strict = Literal["strict"]
 
+class _Mode:
+    Text = str
+    Binary = bytes
+
 @type_lookup
 class ModeOf:
-    # A single tuple type carries all four mode inputs.
-    @overload
-    def __class_getitem__(cls, opts: TypeForm[tuple[_Off, _Off, None, None]], /) -> TypeForm[bytes]: ...
-    @overload
-    def __class_getitem__(cls, opts: TypeForm[tuple[Literal[True], _On, _Utf8 | None, _Strict | None]], /) -> TypeForm[str]: ...
-    @overload
-    def __class_getitem__(cls, opts: TypeForm[tuple[_On, Literal[True], _Utf8 | None, _Strict | None]], /) -> TypeForm[str]: ...
-    @overload
-    def __class_getitem__(cls, opts: TypeForm[tuple[_Off, _Off, _Utf8, _Strict | None]], /) -> TypeForm[str]: ...
-    @overload
-    def __class_getitem__(cls, opts: TypeForm[tuple[_Off, _Off, _Utf8 | None, _Strict]], /) -> TypeForm[str]: ...
+    # One tuple type carries all four mode inputs.
+    @type_match
+    def __class_getitem__(cls, opts: TypeForm[object], /) -> TypeForm[object]:
+        match opts:
+            case (False | None, False | None, None, None):
+                return TypeForm(bytes)
+            case (True, True | None, "utf-8" | None, "strict" | None) | (
+                True | None, True, "utf-8" | None, "strict" | None
+            ):
+                return TypeForm(str)
+            case (False | None, False | None, "utf-8", "strict" | None) | (
+                False | None, False | None, "utf-8" | None, "strict"
+            ):
+                return TypeForm(str)
+            case _:
+                raise TypeError("unsupported mode options")
 
 @type_lookup
 class StreamOf:
-    @overload
-    def __class_getitem__(cls, opts: tuple[TypeForm[_Pipe], TypeForm[str]], /) -> TypeForm[IO[str]]: ...
-    @overload
-    def __class_getitem__(cls, opts: tuple[TypeForm[_Pipe], TypeForm[bytes]], /) -> TypeForm[IO[bytes]]: ...
-    @overload
-    def __class_getitem__(cls, opts: tuple[TypeForm[None], TypeForm[str | bytes]], /) -> TypeForm[None]: ...
+    @type_match
+    def __class_getitem__(
+        cls, opts: tuple[TypeForm[object], TypeForm[object]], /
+    ) -> TypeForm[object]:
+        match opts:
+            case (-1, _Mode.Text):
+                return TypeForm(IO[str])
+            case (-1, _Mode.Binary):
+                return TypeForm(IO[bytes])
+            case (None, _Mode.Text | _Mode.Binary):
+                return TypeForm(None)
+            case _:
+                raise TypeError("unsupported redirection")
 
 class Popen[Mode, InStream, OutStream, ErrStream]:
     stdin: InStream
@@ -87,7 +103,7 @@ class ReceiverScope:
     env.add_with_path(
         "shape_extensions",
         "shape_extensions.pyi",
-        "def type_lookup[T: type](cls: T, /) -> T: ...",
+        "def type_lookup[T: type](cls: T, /) -> T: ...\ndef type_match[F](fn: F, /) -> F: ...",
     );
     env
 }
