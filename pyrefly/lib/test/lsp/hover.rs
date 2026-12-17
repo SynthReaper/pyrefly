@@ -282,6 +282,7 @@ fn get_test_report_at_verbosity(
             show_go_to_links: true,
             verbosity_level,
         },
+        None,
     ) {
         Some(result) => match result.hover {
             Hover {

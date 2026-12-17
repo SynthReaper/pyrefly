@@ -100,6 +100,8 @@ struct HoverValue {
     pub(crate) type_sources: Vec<String>,
     pub(crate) display: Option<String>,
     pub(crate) show_go_to_links: bool,
+    /// How type checking displays the hovered type, when it differs from `type_`.
+    pub(crate) checker_type: Option<String>,
 }
 
 /// Hover contents and whether another verbosity request can reveal more detail.
@@ -115,6 +117,17 @@ pub(crate) struct HoverResult {
 pub(crate) struct HoverOptions {
     pub(crate) show_go_to_links: bool,
     pub(crate) verbosity_level: usize,
+}
+
+/// The note that IDE features add where they show a type from the replacement-free `State` that
+/// type checking does not use, because type checking replaces an import with `Any`.
+/// Type checking displays an implicit `Any` as `Unknown`; the note calls it `Any`, as the
+/// configuration options do.
+fn checked_as(checker_type: &str) -> String {
+    match checker_type {
+        "Unknown" => "checked as Any".to_owned(),
+        _ => format!("checked as {checker_type}"),
+    }
 }
 
 /// Hover qualifies the module of a value's type, but not of a signature, where a
@@ -323,14 +336,26 @@ impl HoverValue {
             .map(|acc| format!("\n---\n**Property accessors**\n{acc}"))
             .unwrap_or_default();
 
+        let code = format!("{kind_formatted}{name_formatted}{type_display}");
+        let code = match &self.checker_type {
+            None => code,
+            Some(checker_type) => {
+                // The note goes on the first line, next to the name, so that a multi-line
+                // signature keeps its layout.
+                let note = format!("  # {}", checked_as(checker_type));
+                match code.split_once('\n') {
+                    Some((first_line, rest)) => format!("{first_line}{note}\n{rest}"),
+                    None => format!("{code}{note}"),
+                }
+            }
+        };
+
         Hover {
             contents: Contents::MarkupContent(MarkupContent {
                 kind: MarkupKind::Markdown,
                 value: format!(
-                    "```python\n{}{}{}\n```{}{}{}{}{}",
-                    kind_formatted,
-                    name_formatted,
-                    type_display,
+                    "```python\n{}\n```{}{}{}{}{}",
+                    code,
                     accessors_formatted,
                     type_source_formatted,
                     docstring_formatted,
@@ -1634,6 +1659,7 @@ pub(crate) fn get_hover(
             show_go_to_links,
             verbosity_level: 0,
         },
+        None,
     )
     .map(|result| result.hover)
 }
@@ -1669,11 +1695,16 @@ fn resolve_property_accessors(
 }
 
 /// Build hover contents and report whether the compact type display can be expanded.
+///
+/// With `checker`, `transaction` reads the replacement-free `State` and `checker` reads the
+/// checker `State` with the same open-file contents, so a hovered type that differs between them
+/// can only come from an import replacement. The hover then notes how type checking sees it.
 pub(crate) fn get_hover_with_verbosity(
     transaction: &Transaction<'_>,
     handle: &Handle,
     position: TextSize,
     options: HoverOptions,
+    checker: Option<&Transaction<'_>>,
 ) -> Option<HoverResult> {
     let module_info = transaction.get_module_info(handle);
 
@@ -1712,6 +1743,14 @@ pub(crate) fn get_hover_with_verbosity(
     let Some(type_) = resolve_hovered_type(transaction, handle, callee, position) else {
         return keyword_hover;
     };
+    let checker_type = checker.and_then(|checker| {
+        let display = |transaction: &Transaction, ty: Type| {
+            ty.display_with(&transaction.type_env(handle)).to_string()
+        };
+        let checker_type = display(checker, checker.get_type_at(handle, position)?);
+        let ty = transaction.get_type_at(handle, position)?;
+        (display(transaction, ty) != checker_type).then_some(checker_type)
+    });
 
     // Binary operators, boolean operators, and `not` highlight their enclosing expression.
     // `a and b and c` is a single flat BoolOp, so any operator highlights the whole chain.
@@ -1983,6 +2022,7 @@ pub(crate) fn get_hover_with_verbosity(
         type_sources: type_sources_for_hover(transaction, handle, position),
         display: type_display,
         show_go_to_links: options.show_go_to_links,
+        checker_type,
     }
     .format(transaction, handle);
 

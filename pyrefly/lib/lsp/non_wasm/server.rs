@@ -2607,6 +2607,14 @@ impl Server {
                 let replacement_free_state = self.routed_replacement_free_state(&x.method);
                 let mut request_transaction = ide_transaction_manager
                     .non_committable_transaction(replacement_free_state.unwrap_or(&self.state));
+                // A routed request compares its answers with the checker `State`'s answers, so it
+                // also needs a checker transaction with the same open-file contents. While an
+                // input change is being applied to `replacement_free_state` (an update holds its
+                // committing lock), that `State` is behind the checker `State`, so the answers
+                // would differ for reasons other than import replacements.
+                let mut checker_view = replacement_free_state
+                    .is_some_and(|state| !state.is_committing())
+                    .then(|| ide_transaction_manager.non_committable_transaction(&self.state));
                 let transaction = &mut request_transaction;
 
                 // Store cancellation handle so the recheck thread can cancel this
@@ -2635,6 +2643,22 @@ impl Server {
                     telemetry_event,
                     Some(&self.lsp_thread_pool),
                 );
+                // The recheck thread cancels the checker view with the request, under its own key.
+                let checker_view_cancellation = checker_view.as_ref().map(|checker| {
+                    let id = RequestId::from(format!("{request_id_for_cancel}/checker"));
+                    let handle = checker.get_cancellation_handle();
+                    self.cancellation_handles
+                        .lock()
+                        .insert(id.clone(), handle.dupe());
+                    (id, handle)
+                });
+                if let Some(checker) = &mut checker_view {
+                    self.validate_in_memory_for_transaction(
+                        checker,
+                        telemetry_event,
+                        Some(&self.lsp_thread_pool),
+                    );
+                }
                 info!("Handling non-canceled request {} ({})", x.method, &x.id);
                 if let Some(params) = as_request::<DefinitionRequest>(&x) {
                     if let Some(params) = self
@@ -2846,18 +2870,22 @@ impl Server {
                             params, &x.id,
                         )
                     {
-                        let response =
-                            match self.hover(transaction, params.params, params.verbosity_level) {
-                                Ok(response) => response,
-                                Err(reason) => {
-                                    telemetry_event.set_empty_response_reason(reason);
-                                    None
-                                }
+                        let response = match self.hover(
+                            transaction,
+                            params.params,
+                            params.verbosity_level,
+                            checker_view.as_ref(),
+                        ) {
+                            Ok(response) => response,
+                            Err(reason) => {
+                                telemetry_event.set_empty_response_reason(reason);
+                                None
                             }
-                            .map(|result| HoverWithVerbosity {
-                                hover: result.hover,
-                                can_increase_verbosity: result.can_increase_verbosity,
-                            });
+                        }
+                        .map(|result| HoverWithVerbosity {
+                            hover: result.hover,
+                            can_increase_verbosity: result.can_increase_verbosity,
+                        });
                         self.send_response(new_response(x.id, Ok(response)));
                     }
                 } else if let Some(params) = as_request::<InlayHintRequest>(&x) {
@@ -3246,6 +3274,11 @@ impl Server {
                     {
                         handles.remove(&request_id_for_cancel);
                     }
+                    if let Some((id, handle)) = &checker_view_cancellation
+                        && handles.get(id).is_some_and(|h| h.ptr_eq(handle))
+                    {
+                        handles.remove(id);
+                    }
                 }
                 match replacement_free_state {
                     // Like `with_query_transaction`, a routed request commits what it solved. It
@@ -3265,6 +3298,9 @@ impl Server {
                         }
                     }
                     _ => ide_transaction_manager.save(request_transaction, telemetry_event),
+                }
+                if let Some(transaction) = checker_view {
+                    ide_transaction_manager.save(transaction, telemetry_event);
                 }
             }
         }
@@ -6364,6 +6400,7 @@ impl Server {
         transaction: &Transaction<'_>,
         params: HoverParams,
         verbosity_level: usize,
+        checker: Option<&Transaction<'_>>,
     ) -> Result<Option<HoverResult>, EmptyResponseReason> {
         let uri = &params.text_document_position_params.text_document.uri;
         let (handle, lsp_config) = self.make_handle_with_lsp_analysis_config_if_enabled(
@@ -6386,6 +6423,7 @@ impl Server {
                 show_go_to_links,
                 verbosity_level,
             },
+            checker,
         ))
     }
 

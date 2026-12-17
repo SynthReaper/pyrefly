@@ -843,7 +843,7 @@ fn documentation(transaction: &Transaction, handle: &Handle, position: TextSize)
         show_go_to_links: false,
         verbosity_level: 0,
     };
-    match get_hover_with_verbosity(transaction, handle, position, options) {
+    match get_hover_with_verbosity(transaction, handle, position, options, None) {
         Some(HoverResult {
             hover:
                 Hover {

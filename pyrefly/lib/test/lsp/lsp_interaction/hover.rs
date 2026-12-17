@@ -373,6 +373,10 @@ fn test_hover_suppressed_error_deprecated_alias() {
     interaction.shutdown().unwrap();
 }
 
+/// The note that hover adds at the end of the first line when type checking sees `Any` but the
+/// hover shows a real type.
+const CHECKED_AS_ANY: &str = "# checked as Any";
+
 #[test]
 fn hover_for_import_replaced_with_any_is_unknown_by_default() {
     let root = get_test_files_root();
@@ -410,6 +414,7 @@ fn hover_for_import_replaced_with_any_shows_source_type() {
         .expect_hover_response_with_markup(|value| {
             value.is_some_and(|text| {
                 text.contains("(class) Target: def Target(self: Target) -> Target")
+                    && text.contains(CHECKED_AS_ANY)
             })
         })
         .unwrap();
@@ -474,14 +479,25 @@ fn hover_and_signature_help_for_transitive_replace_imports_with_any() {
         .client
         .hover("main.py", 2, 6)
         .expect_hover_response_with_markup(|value| {
-            value.is_some_and(|text| text.contains("DataFrame") && !text.contains("Unknown"))
+            value.is_some_and(|text| {
+                text.contains("DataFrame")
+                    && !text.contains("Unknown")
+                    && text.contains(CHECKED_AS_ANY)
+            })
         })
         .unwrap();
     interaction
         .client
         .hover("main.py", 3, 4)
         .expect_hover_response_with_markup(|value| {
-            value.is_some_and(|text| text.contains("def head("))
+            value.is_some_and(|text| text.contains("(method) head: def head(  # checked as Any\n"))
+        })
+        .unwrap();
+    interaction
+        .client
+        .hover("main.py", 4, 0)
+        .expect_hover_response_with_markup(|value| {
+            value.is_some_and(|text| text.contains("int") && !text.contains(CHECKED_AS_ANY))
         })
         .unwrap();
     interaction
@@ -538,7 +554,11 @@ fn hover_and_signature_help_for_replace_untyped_imports_with_any() {
         .client
         .hover("main.py", 2, 5)
         .expect_hover_response_with_markup(|value| {
-            value.is_some_and(|text| text.contains("Widget") && !text.contains("Unknown"))
+            value.is_some_and(|text| {
+                text.contains("Widget")
+                    && !text.contains("Unknown")
+                    && text.contains(CHECKED_AS_ANY)
+            })
         })
         .unwrap();
     interaction
@@ -560,5 +580,90 @@ fn hover_and_signature_help_for_replace_untyped_imports_with_any() {
         })
         .unwrap();
 
+    interaction.shutdown().unwrap();
+}
+
+/// A recheck that holds the commit lock leaves the committed checker `State` behind an edit, so
+/// the comparison must use a checker transaction with the same open-file contents. Otherwise
+/// the edited local below would get a false `# checked as int` note.
+#[test]
+fn hover_compares_with_edited_buffer_during_recheck() {
+    let root = TempDir::new().unwrap();
+    fs::create_dir_all(root.path().join("site_packages/tablelib")).unwrap();
+    fs::write(
+        root.path().join("pyrefly.toml"),
+        "search-path = [\".\"]\nsite-packages-path = [\"site_packages\"]\nreplace-imports-with-any = [\"tablelib.*\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("site_packages/tablelib/__init__.py"),
+        "class DataFrame: ...\n",
+    )
+    .unwrap();
+    fs::write(root.path().join("other.py"), "x: int = 1\n").unwrap();
+    fs::write(
+        root.path().join("dep.py"),
+        "from other import x\n\ny: int = x\n",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("main.py"),
+        "from tablelib import DataFrame\n\nframe = DataFrame()\nvalue = 1\n",
+    )
+    .unwrap();
+
+    let mut interaction = LspInteraction::new();
+    interaction.set_root(root.path().to_path_buf());
+    interaction
+        .initialize(InitializeSettings {
+            configuration: Some(Some(
+                json!([{"pyrefly": {"displayTypeErrors": "force-on"}}]),
+            )),
+            workspace_folders: Some(vec![(
+                "root".to_owned(),
+                Uri::from_file_path(root.path()).unwrap(),
+            )]),
+            file_watch: true,
+            ..ide_types_for_replaced_imports()
+        })
+        .unwrap();
+    let dep_path = root.path().join("dep.py");
+    interaction.client.did_open("dep.py");
+    interaction
+        .client
+        .expect_publish_diagnostics_eventual_error_count(dep_path.clone(), 0)
+        .unwrap();
+    interaction.client.did_open("main.py");
+    interaction
+        .client
+        .expect_publish_diagnostics_eventual_error_count(root.path().join("main.py"), 0)
+        .unwrap();
+
+    // Hold a recheck before its commit, then edit `main.py` while it holds the commit lock.
+    // The recheck changes a closed file, so only its streamed diagnostics for `dep.py` can
+    // report the new error.
+    interaction.do_not_commit_next_recheck();
+    fs::write(root.path().join("other.py"), "x: str = ''\n").unwrap();
+    interaction.client.file_modified("other.py");
+    interaction
+        .client
+        .expect_publish_diagnostics_eventual_error_count(dep_path, 1)
+        .unwrap();
+    interaction.client.did_change(
+        "main.py",
+        "from tablelib import DataFrame\n\nframe = DataFrame()\nvalue = 'text'\n",
+    );
+
+    interaction
+        .client
+        .hover("main.py", 3, 0)
+        .expect_hover_response_with_markup(|value| {
+            value.is_some_and(|text| {
+                text.contains("(variable) value: Literal['text']") && !text.contains("checked as")
+            })
+        })
+        .unwrap();
+
+    interaction.continue_recheck();
     interaction.shutdown().unwrap();
 }

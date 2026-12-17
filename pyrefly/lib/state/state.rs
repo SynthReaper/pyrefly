@@ -5060,6 +5060,12 @@ impl State {
         }
     }
 
+    /// Whether a committable transaction exists, for example while a recheck updates this
+    /// `State`.
+    pub(crate) fn is_committing(&self) -> bool {
+        self.committing_transaction_lock.try_lock().is_none()
+    }
+
     pub(crate) fn try_new_committable_transaction<'a>(
         &'a self,
         default_require: Require,
