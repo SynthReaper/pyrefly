@@ -113,6 +113,7 @@ use crate::binding::pydantic::PydanticConfigDict;
 use crate::binding::scope::is_constant_name;
 use crate::binding::shape_type::TypeParameterBound;
 use crate::binding::table::TableKeyed;
+use crate::binding::type_match::TypeMatchBody;
 use crate::export::special::SpecialExport;
 use crate::state::state::ClassRead;
 use crate::state::state::ClassReadLog;
@@ -169,7 +170,7 @@ assert_words!(BindingYieldFrom, 4);
 assert_bytes!(ReadEntry, 8);
 assert_words!(BindingDecorator, 10);
 assert_bytes!(BindingDecoratedFunction, 24);
-assert_words!(BindingUndecoratedFunction, 15);
+assert_words!(BindingUndecoratedFunction, 16);
 
 #[derive(Clone, Dupe, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum AnyIdx {
@@ -2482,6 +2483,7 @@ impl DisplayWith<Bindings> for BindingDecoratedFunction {
 
 #[derive(Clone, Debug)]
 pub(crate) struct BindingUndecoratedFunction {
+    pub(crate) type_match: Option<Box<Option<TypeMatchBody>>>,
     pub(crate) def_index: FuncDefIndex,
     pub(crate) def: FunctionDefData,
     /// Whether the function is defined in an `if TYPE_CHECKING:` block.

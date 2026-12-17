@@ -11,11 +11,13 @@ use std::mem;
 
 use pyrefly_config::error_kind::ErrorKind;
 use pyrefly_python::dunder;
+use pyrefly_types::callable::Callable;
 use pyrefly_types::callable::Param;
 use pyrefly_types::callable::Params;
 use pyrefly_types::callable::Required;
 use pyrefly_types::class::Class;
 use pyrefly_types::function::Function;
+use pyrefly_types::function::TypeMatchCases;
 use pyrefly_types::known_class::KnownClass;
 use pyrefly_types::quantified::Quantified;
 use pyrefly_types::simplify::intersect;
@@ -35,6 +37,8 @@ use thiserror::Error as ThisError;
 
 use crate::alt::answers::LookupAnswer;
 use crate::alt::answers_solver::AnswersSolver;
+use crate::alt::call::CallTarget;
+use crate::alt::call::TargetWithTParams;
 use crate::alt::callable::CallArg;
 use crate::alt::solve::TypeFormContext;
 use crate::error::collector::ErrorCollector;
@@ -55,7 +59,7 @@ enum TypeLookupFailure {
 }
 
 #[derive(Debug, ThisError)]
-enum InvalidTypeLookup {
+pub(crate) enum InvalidTypeLookup {
     #[error("the lookup class must not be generic")]
     GenericClass,
     #[error("the lookup class cannot have a base other than `object` or a custom metaclass")]
@@ -102,7 +106,14 @@ fn lookup_arm_arity(arm: &Function) -> Result<usize, InvalidTypeLookup> {
     if arm.metadata.flags.is_async {
         return Err(InvalidTypeLookup::AsyncArm);
     }
-    let Params::List(params) = &arm.signature.params else {
+    if arm.metadata.flags.is_return_inferred {
+        return Err(InvalidTypeLookup::ReturnType);
+    }
+    lookup_signature_arity(&arm.signature)
+}
+
+pub(crate) fn lookup_signature_arity(signature: &Callable) -> Result<usize, InvalidTypeLookup> {
+    let Params::List(params) = &signature.params else {
         return Err(InvalidTypeLookup::Parameters);
     };
     let [
@@ -121,10 +132,10 @@ fn lookup_arm_arity(arm: &Function) -> Result<usize, InvalidTypeLookup> {
         }
         _ => return Err(InvalidTypeLookup::InputType),
     };
-    if arm.metadata.flags.is_return_inferred || !matches!(arm.signature.ret, Type::TypeForm(_)) {
+    if !matches!(signature.ret, Type::TypeForm(_)) {
         return Err(InvalidTypeLookup::ReturnType);
     }
-    if [arg, &arm.signature.ret]
+    if [arg, &signature.ret]
         .into_iter()
         .any(|ty| ty.any(|ty| matches!(ty, Type::TypeLookupApplication(_) | Type::SelfType(_))))
     {
@@ -473,6 +484,41 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         let errors = self.error_collector();
         // This synthetic call must not replace the user's call or subscription trace.
         let (result, _) = self.trace_state().defer_traces(|| {
+            let method = self.get_non_synthesized_field_from_current_class_only(
+                &lookup.class,
+                &dunder::CLASS_GETITEM,
+            );
+            if let Some(method) = method
+                && let Type::Function(function) = method.ty()
+                && let Some(cases) = function.metadata.flags.type_match_cases.as_deref()
+            {
+                let TypeMatchCases::Valid(cases) = cases else {
+                    return Type::any_error();
+                };
+                let mut metadata = function.metadata.clone();
+                metadata.flags.type_match_cases = None;
+                let arms = cases.clone().mapped(|signature| {
+                    TargetWithTParams(
+                        None,
+                        Function {
+                            signature,
+                            metadata: metadata.clone(),
+                        },
+                    )
+                });
+                return self
+                    .call_infer(
+                        CallTarget::FunctionOverload(arms, metadata),
+                        &[CallArg::ty(&argument, range)],
+                        &[],
+                        range,
+                        &errors,
+                        None,
+                        None,
+                        None,
+                    )
+                    .ty;
+            }
             self.call_method_or_error(
                 &Type::ClassDef(lookup.class),
                 &dunder::CLASS_GETITEM,

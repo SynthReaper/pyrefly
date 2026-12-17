@@ -30,6 +30,7 @@ use pyrefly_util::visit::VisitMut;
 use ruff_python_ast::Identifier;
 use ruff_python_ast::name::Name;
 use ruff_text_size::TextRange;
+use vec1::Vec1;
 
 use crate::callable::Callable;
 use crate::class::Class;
@@ -230,11 +231,22 @@ pub struct DescriptorSetterMetadata {
     pub override_type: Type,
 }
 
+/// A validated match table, or a declaration whose errors were already reported.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Visit, VisitMut, TypeEq, TypeOrd)]
+pub enum TypeMatchCases {
+    Valid(Vec1<Callable>),
+    Invalid,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[derive(Visit, VisitMut, TypeEq, TypeOrd)]
 pub struct FuncFlags {
     /// The storage contract of a generated `__set__` method.
     pub descriptor_setter: Option<Box<DescriptorSetterMetadata>>,
+    /// Closed cases lowered from a declarative `@type_match` method. The ordinary
+    /// callable signature still describes runtime calls to the method.
+    pub type_match_cases: Option<Box<TypeMatchCases>>,
     pub is_overload: bool,
     pub is_staticmethod: bool,
     pub is_classmethod: bool,

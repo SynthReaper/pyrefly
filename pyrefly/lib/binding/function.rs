@@ -99,6 +99,7 @@ use crate::binding::scope::Scope;
 use crate::binding::scope::UnusedParameter;
 use crate::binding::scope::UnusedVariable;
 use crate::binding::scope::YieldsAndReturns;
+use crate::binding::type_match::TypeMatchBody;
 use crate::export::special::SpecialExport;
 
 struct Decorators {
@@ -1501,6 +1502,19 @@ impl<'a> BindingsBuilder<'a> {
 
         self.maybe_record_pytest_fixture_definition(&x, class_key);
 
+        let type_match = x.decorator_list.iter().any(|d| {
+            self.as_special_export(&d.expression) == Some(SpecialExport::TypeMatch)
+        }).then(|| {
+            let body = class_key.and_then(|_| TypeMatchBody::parse(&x));
+            if body.is_none() {
+                self.error(
+                    x.name.range(),
+                    ErrorKind::BadFunctionDefinition,
+                    "@type_match requires `__class_getitem__` with no other decorators and one unguarded match on its input".to_owned(),
+                );
+            }
+            Box::new(body)
+        });
         let receiver_uses = self.classmethod_receiver_uses(&x);
         let decorators = self.decorators(mem::take(&mut x.decorator_list), def_idx.usage());
         self.link_shared_parameters(
@@ -1552,6 +1566,13 @@ impl<'a> BindingsBuilder<'a> {
         let docstring_range = Docstring::range_from_stmts(x.body.as_slice());
         let calls_super_method = SuperMethodCallFinder::find(&func_name.id, &x.body);
         let previous_tracking = mem::replace(&mut self.track_classmethod_uses, false);
+        let previous_type_match = mem::replace(
+            &mut self.type_match_range,
+            type_match
+                .as_deref()
+                .and_then(Option::as_ref)
+                .map(|body| body.range),
+        );
         let (body_kind, is_body_bound, is_return_inferred, self_assignments) = self.function_body(
             &mut x.parameters,
             mem::take(&mut x.body),
@@ -1566,6 +1587,17 @@ impl<'a> BindingsBuilder<'a> {
         );
 
         self.track_classmethod_uses = previous_tracking;
+        self.type_match_range = previous_type_match;
+        let type_match = type_match.map(|mut body| {
+            if !is_body_bound && body.take().is_some() {
+                self.error(
+                    func_name.range(),
+                    ErrorKind::BadFunctionDefinition,
+                    "@type_match requires a type-annotated body".to_owned(),
+                );
+            }
+            body
+        });
         // Pop the annotation scope to get back to the parent scope, and handle this
         // case where we need to track assignments to `self` from methods.
         self.scopes.pop();
@@ -1588,6 +1620,7 @@ impl<'a> BindingsBuilder<'a> {
                 parent: parent.dupe(),
                 // The solver validates a type-level DSL function by inferring expressions in
                 // its body, which only have bindings if the body was bound.
+                type_match,
                 type_shape_dsl_def: shape_metadata.type_shape_dsl_def.filter(|_| is_body_bound),
             },
         );

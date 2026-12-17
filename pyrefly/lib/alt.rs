@@ -42,6 +42,7 @@ mod subscript;
 pub(crate) mod traits;
 mod type_level_dsl;
 mod type_lookup;
+mod type_lookup_match;
 mod type_var_declaration;
 pub(crate) mod types;
 pub(crate) mod unwrap;

@@ -682,6 +682,8 @@ pub(crate) struct BindingsBuilder<'a> {
     /// Whether the type expressions being bound are evaluated where they appear (see
     /// `BindingsBuilder::with_evaluated_types`).
     pub(crate) evaluated_types: bool,
+    /// The one match statement whose cases declare types, not runtime narrows.
+    pub(crate) type_match_range: Option<TextRange>,
     table: BindingTable,
     reads: ReadTable,
     pub(crate) check_unannotated_defs: bool,
@@ -1428,6 +1430,7 @@ impl Bindings {
             scopes: Scopes::module(x.range, enable_trace, module_info.path().is_interface()),
             track_classmethod_uses: false,
             evaluated_types: false,
+            type_match_range: None,
             table: Default::default(),
             reads: Default::default(),
             check_unannotated_defs,

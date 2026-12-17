@@ -93,6 +93,7 @@ pub(crate) enum SpecialExport {
     TypingMapping,
     TypeForm,
     TypeShapeDslFunction,
+    TypeMatch,
     MapIntTuples,
     NamedInts,
     StaticJaxtyping,
@@ -189,6 +190,7 @@ impl SpecialExport {
             "Mapping" => Some(Self::TypingMapping),
             "TypeForm" => Some(Self::TypeForm),
             "shape_transform" | "type_shape_dsl_function" => Some(Self::TypeShapeDslFunction),
+            "type_match" => Some(Self::TypeMatch),
             "MapIntTuples" => Some(Self::MapIntTuples),
             "NamedInts" => Some(Self::NamedInts),
             "static_jaxtyping" => Some(Self::StaticJaxtyping),
@@ -308,7 +310,9 @@ impl SpecialExport {
                 "typing" | "typing_extensions" | "collections.abc"
             ),
             Self::Deprecated => matches!(m.as_str(), "warnings" | "typing_extensions"),
-            Self::TypeShapeDslFunction => matches!(m.as_str(), "shape_extensions"),
+            Self::TypeShapeDslFunction | Self::TypeMatch => {
+                matches!(m.as_str(), "shape_extensions")
+            }
             Self::StaticJaxtyping => matches!(m.as_str(), "shape_extensions"),
             Self::Shaped => matches!(m.as_str(), "shape_extensions"),
             Self::ShapeVars => matches!(m.as_str(), "shape_extensions"),

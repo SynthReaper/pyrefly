@@ -1320,7 +1320,9 @@ impl<'a> BindingsBuilder<'a> {
                     .map(|(op, range)| (None, op.clone(), *range)),
                 None => None,
             };
-            if let Some((narrowing_subject, op, range)) = reachability {
+            if let Some((narrowing_subject, op, range)) = reachability
+                && self.type_match_range != Some(x.range)
+            {
                 self.insert_binding(
                     KeyExpect::MatchCaseReachability(case_range),
                     BindingExpect::MatchCaseReachability {

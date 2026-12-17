@@ -41,6 +41,7 @@ use pyrefly_types::function::Function;
 use pyrefly_types::function::FunctionKind;
 use pyrefly_types::function::PropertyMetadata;
 use pyrefly_types::function::PropertyRole;
+use pyrefly_types::function::TypeMatchCases;
 use pyrefly_types::function::UnresolvedImports;
 use pyrefly_types::keywords::DataclassFieldDefault;
 use pyrefly_types::keywords::DataclassTransformMetadata;
@@ -1170,6 +1171,29 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
             metadata.kind = kind;
         }
 
+        if let Some(body) = &binding.type_match {
+            let cases = if !def
+                .defining_cls
+                .as_ref()
+                .is_some_and(|cls| self.has_type_lookup_marker(cls))
+                && body.is_some()
+            {
+                self.error(
+                    errors,
+                    stmt.name.range(),
+                    ErrorKind::BadFunctionDefinition,
+                    "@type_match requires a class marked with @type_lookup".to_owned(),
+                );
+                None
+            } else {
+                body.as_ref()
+                    .as_ref()
+                    .and_then(|body| self.lower_type_match(body, &callable, errors))
+            };
+            metadata.flags.type_match_cases = Some(Box::new(
+                cases.map_or(TypeMatchCases::Invalid, TypeMatchCases::Valid),
+            ));
+        }
         let mut ty = Forallable::Function(Function {
             signature: callable,
             metadata,
