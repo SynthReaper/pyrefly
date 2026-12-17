@@ -15,8 +15,10 @@ use lsp_types::Definition;
 use lsp_types::DefinitionResponse;
 use lsp_types::Location;
 use lsp_types::TypeDefinitionResponse;
+use pyrefly_lsp_test::object_model::InitializeSettings;
 use pyrefly_lsp_test::object_model::RecordedTelemetryEvent;
 use pyrefly_util::telemetry::TelemetryEventKind;
+use serde_json::json;
 
 use crate::module::bundled::BundledStub;
 use crate::module::typeshed::typeshed;
@@ -155,5 +157,13 @@ pub(crate) fn wait_for_disk_invalidation(telemetry_events: &Receiver<Arc<Recorde
             );
             return;
         }
+    }
+}
+
+/// Settings that turn on the replacement-free `State` for IDE requests.
+pub(crate) fn ide_types_for_replaced_imports() -> InitializeSettings {
+    InitializeSettings {
+        initialization_options: Some(json!({"ideTypesForReplacedImports": true})),
+        ..Default::default()
     }
 }
