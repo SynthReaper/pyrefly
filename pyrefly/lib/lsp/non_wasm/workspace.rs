@@ -83,7 +83,11 @@ impl Workspace {
     }
 }
 
-struct WorkspaceConfigConfigurer(Arc<Workspaces>);
+struct WorkspaceConfigConfigurer {
+    workspaces: Arc<Workspaces>,
+    /// See `ConfigFile::ignore_import_replacements`.
+    ignore_import_replacements: bool,
+}
 
 impl ConfigConfigurer for WorkspaceConfigConfigurer {
     fn configure(
@@ -105,7 +109,7 @@ impl ConfigConfigurer for WorkspaceConfigConfigurer {
         // workspace — and the default's `typeCheckingMode` should still
         // apply.
         let workspace_override =
-            self.0
+            self.workspaces
                 .get_with(root.map(Path::to_owned).unwrap_or_default(), |(_, w)| {
                     w.type_checking_mode
                         .map(Into::into)
@@ -114,7 +118,7 @@ impl ConfigConfigurer for WorkspaceConfigConfigurer {
         apply_unconfigured_resolver_if_applicable(&mut config, root, workspace_override);
 
         if let Some(dir) = root {
-            self.0.get_with(dir.to_owned(), |(workspace_root, w)| {
+            self.workspaces.get_with(dir.to_owned(), |(workspace_root, w)| {
                 if let Some(workspace_config_path) = &w.workspace_config {
                     let (new_config, new_errors) = ConfigFile::from_file(workspace_config_path);
                     if matches!(new_config.source, ConfigSource::File(_)) {
@@ -182,6 +186,7 @@ impl ConfigConfigurer for WorkspaceConfigConfigurer {
             })
         };
 
+        config.ignore_import_replacements = self.ignore_import_replacements;
         errors.extend(config.configure_at(root));
         errors.extend(config.bundled_typeshed_version_warning());
         for error in &errors {
@@ -190,7 +195,7 @@ impl ConfigConfigurer for WorkspaceConfigConfigurer {
         let config = ArcId::new(config);
 
         if let Some(source_db) = &config.source_db {
-            self.0
+            self.workspaces
                 .source_db_config_map
                 .lock()
                 .entry(source_db.downgrade())
@@ -198,7 +203,7 @@ impl ConfigConfigurer for WorkspaceConfigConfigurer {
                 .insert(config.downgrade());
         }
 
-        self.0.loaded_configs.insert(config.downgrade());
+        self.workspaces.loaded_configs.insert(config.downgrade());
 
         (config, errors)
     }
@@ -518,8 +523,12 @@ impl Workspaces {
     pub(crate) fn config_finder(
         workspaces: Arc<Workspaces>,
         wrapper: Option<ConfigConfigurerWrapper>,
+        ignore_import_replacements: bool,
     ) -> ConfigFinder {
-        let configure: Arc<dyn ConfigConfigurer> = Arc::new(WorkspaceConfigConfigurer(workspaces));
+        let configure: Arc<dyn ConfigConfigurer> = Arc::new(WorkspaceConfigConfigurer {
+            workspaces,
+            ignore_import_replacements,
+        });
         standard_config_finder(configure, wrapper)
     }
 
@@ -1490,7 +1499,10 @@ mod tests {
     fn test_skip_interpreter_query_blocks_client_pythonpath() {
         let workspaces = Workspaces::new(Workspace::new(), &[]);
         workspaces.default.write().client_interpreter = Some(PathBuf::from("/fake/python"));
-        let configurer = WorkspaceConfigConfigurer(Arc::new(workspaces));
+        let configurer = WorkspaceConfigConfigurer {
+            workspaces: Arc::new(workspaces),
+            ignore_import_replacements: false,
+        };
 
         // A config with `skip-interpreter-query = true`: the client interpreter is
         // ignored entirely (neither queried nor applied as an interpreter path).

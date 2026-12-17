@@ -3281,7 +3281,7 @@ impl Server {
 
         let workspaces = Arc::new(Workspaces::new(Workspace::default(), &folders));
 
-        let config_finder = Workspaces::config_finder(workspaces.dupe(), wrapper);
+        let config_finder = Workspaces::config_finder(workspaces.dupe(), wrapper, false);
 
         // Parse commentFoldingRanges from initialization options, defaults to false
         let comment_folding_ranges = initialize_params

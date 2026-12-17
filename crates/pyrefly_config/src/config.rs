@@ -787,6 +787,11 @@ pub struct ConfigFile {
     #[serde(skip)]
     pub reveal_type_qualified_names: bool,
 
+    /// Makes `replace-imports-with-any` and `replace-untyped-imports-with-any` replace no
+    /// import. The language server sets it for the configs that IDE features use.
+    #[serde(skip)]
+    pub ignore_import_replacements: bool,
+
     /// Project-wide choice of shape comments and shape-stub packages. Native annotations are unaffected.
     pub use_shape_comments_and_stubs: Option<bool>,
 
@@ -1008,6 +1013,7 @@ impl Default for ConfigFile {
             },
             search_path_from_args: Vec::new(),
             reveal_type_qualified_names: false,
+            ignore_import_replacements: false,
             use_shape_comments_and_stubs: None,
             search_path_from_file: Vec::new(),
             disable_search_path_heuristics: false,
@@ -1522,7 +1528,8 @@ impl ConfigFile {
     }
 
     pub fn replace_imports_with_any(&self, path: Option<&ModulePath>, module: ModuleName) -> bool {
-        self.module_matches_config(path, module, ConfigBase::get_replace_imports_with_any)
+        !self.ignore_import_replacements
+            && self.module_matches_config(path, module, ConfigBase::get_replace_imports_with_any)
     }
 
     pub fn ignore_missing_imports(&self, path: Option<&ModulePath>, module: ModuleName) -> bool {
@@ -1535,27 +1542,30 @@ impl ConfigFile {
         path: Option<&ModulePath>,
         module: ModuleName,
     ) -> bool {
-        self.module_matches_config(
-            path,
-            module,
-            ConfigBase::get_replace_untyped_imports_with_any,
-        )
+        !self.ignore_import_replacements
+            && self.module_matches_config(
+                path,
+                module,
+                ConfigBase::get_replace_untyped_imports_with_any,
+            )
     }
 
-    /// Whether `replace-imports-with-any` or `replace-untyped-imports-with-any` has any pattern
-    /// configured for `path`.
-    #[expect(dead_code, reason = "preparatory plumbing for an upcoming commit")]
-    pub(crate) fn has_import_replacements(&self, path: Option<&ModulePath>) -> bool {
-        let resolved = match path {
-            Some(path) => self.resolved(path),
-            None => self.resolve(ResolvedConfigKey::SubConfigs(Vec::new()), &[]),
-        };
-        !ConfigBase::get_replace_imports_with_any(&resolved.settings)
-            .expect(RESOLVED_SETTING)
-            .is_empty()
-            || !ConfigBase::get_replace_untyped_imports_with_any(&resolved.settings)
-                .expect(RESOLVED_SETTING)
-                .is_empty()
+    /// Whether `replace-imports-with-any` or `replace-untyped-imports-with-any` has a pattern
+    /// for some path, ignoring `ignore_import_replacements`. Build-system target configs are
+    /// not checked.
+    pub fn has_import_replacements(&self) -> bool {
+        once(self.resolve(ResolvedConfigKey::SubConfigs(Vec::new()), &[]))
+            .chain(self.sub_configs.iter().enumerate().map(|(i, sub)| {
+                self.resolve(ResolvedConfigKey::SubConfigs(vec![i]), &[&sub.settings])
+            }))
+            .any(|resolved| {
+                !ConfigBase::get_replace_imports_with_any(&resolved.settings)
+                    .expect(RESOLVED_SETTING)
+                    .is_empty()
+                    || !ConfigBase::get_replace_untyped_imports_with_any(&resolved.settings)
+                        .expect(RESOLVED_SETTING)
+                        .is_empty()
+            })
     }
 
     /// Whether to use shape comments and shape-stub packages throughout this project.
@@ -3271,6 +3281,7 @@ mod tests {
                 project_excludes: Globs::new(vec!["tests/untyped/**".to_owned()]).unwrap(),
                 search_path_from_args: Vec::new(),
                 reveal_type_qualified_names: false,
+                ignore_import_replacements: false,
                 use_shape_comments_and_stubs: None,
                 search_path_from_file: vec![PathBuf::from("../..")],
                 disable_search_path_heuristics: false,
@@ -3701,6 +3712,7 @@ mod tests {
             project_excludes: Globs::new(vec!["tests/untyped/**".to_owned()]).unwrap(),
             search_path_from_args: Vec::new(),
             reveal_type_qualified_names: false,
+            ignore_import_replacements: false,
             use_shape_comments_and_stubs: None,
             search_path_from_file: vec![PathBuf::from("../..")],
             disable_search_path_heuristics: false,
@@ -3802,6 +3814,7 @@ mod tests {
             },
             search_path_from_args: Vec::new(),
             reveal_type_qualified_names: false,
+            ignore_import_replacements: false,
             use_shape_comments_and_stubs: None,
             search_path_from_file: search_path,
             disable_search_path_heuristics: false,
@@ -6986,6 +6999,7 @@ bad-override = "error"
         let mut config = ConfigFile {
             search_path_from_args: vec![mylib_dir.clone()],
             reveal_type_qualified_names: false,
+            ignore_import_replacements: false,
             use_shape_comments_and_stubs: None,
             import_root: Some(root.path().to_path_buf()),
             interpreters: Interpreters {
