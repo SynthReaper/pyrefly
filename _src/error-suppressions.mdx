@@ -165,7 +165,7 @@ baseline = "baseline.json"
 
 When the baseline is specified in the configuration file, you don't need to pass the `--baseline` flag on every invocation. The CLI flag takes precedence if both are specified.
 
-<Since version="1.5.0">`pyrefly init` does this for a BasedPyright project that already has a baseline file. It asks whether to create `pyrefly_baseline.json` in the project root and fill it with the errors Pyrefly reports. The BasedPyright entries are not copied. Answering yes adds `baseline = "pyrefly_baseline.json"` and creates the file. Answering no, including `--non-interactive`, leaves that line out and continues with the normal check and error-suppression prompt.</Since>
+<Since version="1.5.0">`pyrefly init` does this for a BasedPyright project that already has a baseline file. It asks whether to create `pyrefly_baseline.json` in the project root and fill it with the errors Pyrefly reports. The BasedPyright entries are not copied. Answering yes adds `baseline = "pyrefly_baseline.json"` and creates the file. Answering no, including `--non-interactive`, leaves that line out and continues with the normal check and error-suppression prompt. See [Migrate from BasedPyright](./migrate/basedpyright.mdx#3-replace-your-baseline).</Since>
 
 Note that `baseline` is a **project-level setting** and cannot be overridden in [`sub-config`](./configuration.mdx#sub-configs) sections. If you need different baseline files for different parts of your codebase, consider using separate Pyrefly configuration files.
 
@@ -279,24 +279,34 @@ baseline-auto-update = true
 
 ### Reporting only the errors a change adds
 
-`pyrefly check --only-introduced-in <file>` compares the current check with the saved
-output of an earlier `pyrefly check --output-format json`. It prints only the errors
-in the file that the current check does not report, matched in the configured
-`baseline-matching-mode`, and exits with a non-zero status if there are any. Errors
-that a baseline suppressed in either check are left out.
-
-For example, CI can use **base-revision retry**: it reports only the errors that a
-change adds, compared with the base revision of the change. A clean head needs only
-the first check:
-
+```sh
+pyrefly filter-errors head.json --against-current-check
 ```
-# On the head revision.
+
+This prints only the diagnostics in `head.json` that a check of the current
+checkout does not report. Save the head check's JSON output first:
+
+```sh
 pyrefly check --output-format json --output head.json
-# On the base revision, if the head check failed.
-pyrefly check --only-introduced-in head.json
 ```
 
-Run both commands from the same directory.
+If the head check reports errors, run `filter-errors` on the base checkout.
+If the head check passes, skip the base check. `filter-errors` exits with a
+non-zero status if any errors remain.
+
+`--against-current-check` runs a check with the current checkout's configuration and
+uses its `baseline-matching-mode`. To pass custom check arguments, save the base
+report separately and run `pyrefly filter-errors head.json --against-errors base.json`.
+Two saved reports use `column` matching by default; use `--matching-mode` to override it.
+Errors marked as baselined in either report are omitted.
+
+Use `pyrefly filter-errors head.json --against-baseline baseline.json` to filter
+against a baseline file. This uses the mode recorded in the baseline, or `column`
+if the baseline does not record a mode. Neither file-based mode runs a check.
+In both file-based modes, unmatched warnings appear in the output but do not
+cause a non-zero exit status.
+Run the commands with the same working directory relative to the project root so
+that relative paths in the reports and baseline refer to the same files.
 
 </Since>
 

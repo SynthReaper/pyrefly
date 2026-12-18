@@ -9329,7 +9329,7 @@ baseline = "baseline.json"
 
 When the baseline is specified in the configuration file, you don't need to pass the `--baseline` flag on every invocation. The CLI flag takes precedence if both are specified.
 
-<Since version="1.5.0">`pyrefly init` does this for a BasedPyright project that already has a baseline file. It asks whether to create `pyrefly_baseline.json` in the project root and fill it with the errors Pyrefly reports. The BasedPyright entries are not copied. Answering yes adds `baseline = "pyrefly_baseline.json"` and creates the file. Answering no, including `--non-interactive`, leaves that line out and continues with the normal check and error-suppression prompt.</Since>
+<Since version="1.5.0">`pyrefly init` does this for a BasedPyright project that already has a baseline file. It asks whether to create `pyrefly_baseline.json` in the project root and fill it with the errors Pyrefly reports. The BasedPyright entries are not copied. Answering yes adds `baseline = "pyrefly_baseline.json"` and creates the file. Answering no, including `--non-interactive`, leaves that line out and continues with the normal check and error-suppression prompt. See [Migrate from BasedPyright](./migrate/basedpyright.mdx#3-replace-your-baseline).</Since>
 
 Note that `baseline` is a **project-level setting** and cannot be overridden in [`sub-config`](./configuration.mdx#sub-configs) sections. If you need different baseline files for different parts of your codebase, consider using separate Pyrefly configuration files.
 
@@ -9443,24 +9443,34 @@ baseline-auto-update = true
 
 ### Reporting only the errors a change adds
 
-`pyrefly check --only-introduced-in <file>` compares the current check with the saved
-output of an earlier `pyrefly check --output-format json`. It prints only the errors
-in the file that the current check does not report, matched in the configured
-`baseline-matching-mode`, and exits with a non-zero status if there are any. Errors
-that a baseline suppressed in either check are left out.
-
-For example, CI can use **base-revision retry**: it reports only the errors that a
-change adds, compared with the base revision of the change. A clean head needs only
-the first check:
-
+```sh
+pyrefly filter-errors head.json --against-current-check
 ```
-# On the head revision.
+
+This prints only the diagnostics in `head.json` that a check of the current
+checkout does not report. Save the head check's JSON output first:
+
+```sh
 pyrefly check --output-format json --output head.json
-# On the base revision, if the head check failed.
-pyrefly check --only-introduced-in head.json
 ```
 
-Run both commands from the same directory.
+If the head check reports errors, run `filter-errors` on the base checkout.
+If the head check passes, skip the base check. `filter-errors` exits with a
+non-zero status if any errors remain.
+
+`--against-current-check` runs a check with the current checkout's configuration and
+uses its `baseline-matching-mode`. To pass custom check arguments, save the base
+report separately and run `pyrefly filter-errors head.json --against-errors base.json`.
+Two saved reports use `column` matching by default; use `--matching-mode` to override it.
+Errors marked as baselined in either report are omitted.
+
+Use `pyrefly filter-errors head.json --against-baseline baseline.json` to filter
+against a baseline file. This uses the mode recorded in the baseline, or `column`
+if the baseline does not record a mode. Neither file-based mode runs a check.
+In both file-based modes, unmatched warnings appear in the output but do not
+cause a non-zero exit status.
+Run the commands with the same working directory relative to the project root so
+that relative paths in the reports and baseline refer to the same files.
 
 </Since>
 
@@ -10118,6 +10128,179 @@ To get started, follow the setup steps in the repo’s [README](https://github.c
 ---
 
 ---
+title: Migrate from BasedPyright
+slug: /migrate/basedpyright
+sidebar_label: From BasedPyright
+description:
+    'Move a Python project from BasedPyright to Pyrefly: how pyrefly init
+    treats BasedPyright defaults, rules, and baselines, and what to check by
+    hand.'
+keywords:
+    - migrate from basedpyright
+    - basedpyright to pyrefly
+    - basedpyright alternative
+    - basedpyright baseline
+since: 1.4.0
+---
+
+{/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ */}
+
+BasedPyright is a fork of Pyright, so most of the
+[Pyright migration guide](pyright/index.mdx) applies unchanged. This page covers
+what is different: how `pyrefly init` recognizes a BasedPyright project, which
+BasedPyright defaults and rules it carries over, and how to replace a
+BasedPyright baseline.
+
+## 1. Install Pyrefly and convert your config
+
+```sh
+# uv
+uv add --dev pyrefly
+
+# pip
+python -m pip install pyrefly
+```
+
+```sh
+pyrefly init
+```
+
+`pyrefly init` reads `[tool.basedpyright]` in `pyproject.toml`. By default, it
+rejects a `pyproject.toml` with both `[tool.pyright]` and `[tool.basedpyright]`.
+
+<Since version="1.6.0">
+
+`pyrefly init` also reads a BasedPyright `pyrightconfig.json`. Because both
+checkers use that file name, Pyrefly treats it as a BasedPyright config when it
+sets `typeCheckingMode` to `"recommended"` or `"all"`, uses certain
+BasedPyright-only settings or rules, or has a `.basedpyright/baseline.json` next
+to it.
+
+If detection picks the wrong checker, or `pyproject.toml` has both sections,
+pass `--migrate-from basedpyright` or `--migrate-from pyright` to choose.
+
+</Since>
+
+## 2. Check the config was mapped correctly
+
+Everything in the Pyright guide's
+[config review](pyright/index.mdx#2-check-the-config-was-mapped-correctly)
+applies, including execution environments. The conversion also accounts for
+BasedPyright's different defaults:
+
+- **Type checking mode.** BasedPyright defaults to `recommended`, which
+  enables nearly every rule. A config with no `typeCheckingMode`, or with
+  `recommended` or `all`, migrates to Pyrefly's
+  [`all` preset](../configuration.mdx#preset). An explicit `off`, `basic`,
+  `standard`, or `strict` converts the same way as in Pyright.
+- **Platform.** An unset `pythonPlatform` is treated as `All`, BasedPyright's
+  default, and becomes `python-platform = "all"`.
+- <Since version="1.6.0">**Generator send types.** Unlike a Pyright migration, a
+  BasedPyright migration leaves
+  [`legacy-generator-send-type`](../configuration.mdx#legacy-generator-send-type)
+  off.</Since>
+
+If the `all` preset reports more errors than you want to fix, suppress, or
+baseline up front, switch to `preset = "strict"` or `preset = "default"`, then
+re-enable the individual error kinds you want to keep.
+
+### BasedPyright-only rules
+
+`pyrefly init` converts the BasedPyright rules that have a Pyrefly equivalent,
+such as `reportExplicitAny` and `reportUnusedParameter`. The
+[diagnostics reference](pyright/diagnostics-reference.mdx#basedpyright-only-settings)
+lists them all.
+
+`pyrefly init` drops these settings:
+
+- `reportIgnoreCommentWithoutRule`, `reportPrivateLocalImportUsage`, and
+  `reportUnannotatedClassAttribute`
+- `allowedUntypedLibraries`
+- `failOnWarnings`
+
+By default, `pyrefly check` fails only on errors. If you used `failOnWarnings`,
+set [`min-severity = "warn"`](../configuration.mdx#min-severity) to also fail
+on warnings.
+
+## 3. Replace your baseline
+
+<Since version="1.5.0">
+
+A BasedPyright baseline records BasedPyright diagnostics, so Pyrefly can't
+reuse it. If `pyrefly init` finds a baseline at the path set by `baselineFile`
+(or at `.basedpyright/baseline.json` if unset), it asks whether to generate
+`pyrefly_baseline.json` from Pyrefly's current errors. Answering yes adds
+`baseline = "pyrefly_baseline.json"` to the config and writes the file.
+Answering no, including when you pass `--non-interactive`, leaves `baseline`
+unset. To create the baseline later, run:
+
+```sh
+pyrefly check --baseline="pyrefly_baseline.json" --update-baseline
+```
+
+Then set `baseline = "pyrefly_baseline.json"` in your config so future checks
+use it.
+
+</Since>
+
+<Since version="1.6.0">
+
+When a BasedPyright baseline is found, `pyrefly init` also sets
+`baseline-matching-mode = "column-ordered"` and `baseline-auto-update = true`.
+See [baseline files](../error-suppressions.mdx#baseline-files-experimental) for
+what these do.
+
+</Since>
+
+## 4. Handle the new errors
+
+Run both checkers on the same commit and classify the differences, as described
+in the [Pyright guide](pyright/index.mdx#3-handle-the-new-errors-and-drop-pyright).
+
+BasedPyright uses Pyright's `# pyright: ignore` comments. To honor them during
+the transition, add the following to your Pyrefly config:
+
+```toml
+enabled-ignores = ["pyright", "pyrefly"]
+```
+
+Pyrefly honors `# type: ignore` by default, but BasedPyright ignores these
+comments by default in its `recommended` and `all` modes. Only add `"type"` to
+the list if your project used `basic`, `standard`, or `strict` mode, or set
+`enableTypeIgnoreComments = true`. Otherwise, stale `# type: ignore` comments
+could hide errors.
+
+### Remove BasedPyright
+
+Once CI is green on Pyrefly alone, remove BasedPyright from your dependencies
+and CI. Remove `[tool.basedpyright]` or the BasedPyright `pyrightconfig.json`
+and any BasedPyright baseline files you no longer need. Then remove
+`"pyright"` from `enabled-ignores` and run `pyrefly suppress`, which adds
+`# pyrefly: ignore` comments for the errors that the `# pyright: ignore`
+comments were hiding. You can then delete the `# pyright: ignore` comments. If
+you use the BasedPyright editor extension, disable it so it doesn't conflict
+with the [Pyrefly extension](../IDE.mdx).
+
+## Related guides
+
+- [Migrate from Pyright](pyright/index.mdx)
+- [Pyright strict mode](pyright/strict-mode.mdx)
+- [Pyright config reference](pyright/config-reference.mdx)
+- [Pyright diagnostics](pyright/diagnostics-reference.mdx)
+- [Error suppressions and baselines](../error-suppressions.mdx)
+
+If a setting or rule you rely on isn't converted, or if migration behaves
+unexpectedly, please [open an issue](https://github.com/pyrefly-org/pyrefly/issues).
+
+
+---
+
+---
 title: Migrating to Pyrefly
 slug: /migrating-to-pyrefly
 description:
@@ -10151,8 +10334,12 @@ comparison.
   `mypy.ini`, `setup.cfg`, or `[tool.mypy]`.
 - **[Migrate from Pyright](pyright/index.mdx)** for a project configured with
   `pyrightconfig.json` or `[tool.pyright]`, including Pylance users.
+- <Since version="1.4.0">**[Migrate from BasedPyright](basedpyright.mdx)** for
+  a project configured with `[tool.basedpyright]`.</Since>
+  <Since version="1.6.0">The guide also covers migration from a BasedPyright
+  `pyrightconfig.json`.</Since>
 
-Both guides follow the same shape: install Pyrefly and convert the config, check
+Each guide follows the same shape: install Pyrefly and convert the config, check
 the mapping is faithful, then handle the remaining errors and drop your old
 checker.
 
@@ -10168,7 +10355,7 @@ checker.
     python -m pip install pyrefly
     ```
 
-2. Convert your existing mypy or Pyright config into a native Pyrefly one:
+2. Convert your existing type checker configuration to Pyrefly's format:
 
     ```sh
     pyrefly init
@@ -10907,14 +11094,14 @@ across thousands of lines, use a
 [baseline](../../error-suppressions.mdx#baseline-files-experimental) instead:
 
 ```sh
-pyrefly check --baseline="pyrefly-baseline.json" --update-baseline
-pyrefly check --baseline="pyrefly-baseline.json"
+pyrefly check --baseline="pyrefly_baseline.json" --update-baseline
+pyrefly check --baseline="pyrefly_baseline.json"
 ```
 
 Or commit it in the configuration:
 
 ```toml
-baseline = "pyrefly-baseline.json"
+baseline = "pyrefly_baseline.json"
 ```
 
 A baseline records the current errors in a file rather than in your source. It
@@ -11705,12 +11892,15 @@ of them:
 
 These are a separate compatibility layer; an upstream Pyright config will not
 contain them.
+<Since version="1.4.0">For the rest of a BasedPyright migration, see
+[Migrate from BasedPyright](../basedpyright.mdx).</Since>
 
 </Since>
 
 ## Related guides and references
 
 - [Migrate from Pyright](index.mdx)
+- <Since version="1.4.0">[Migrate from BasedPyright](../basedpyright.mdx)</Since>
 - [Pyright config reference](config-reference.mdx)
 - [`reportMissingImports`](missing-imports.mdx)
 - [`reportUnknownMemberType`](unknown-member-type.mdx)
@@ -11787,11 +11977,9 @@ point.
 
 <Since version="1.4.0">
 
-:::info If using basedpyright
-Pass `--migrate-from basedpyright` to select `[tool.basedpyright]` or apply
-BasedPyright defaults to `pyrightconfig.json`. Pass `--migrate-from pyright`
-to select upstream Pyright. In `auto` mode, BasedPyright-specific settings or
-a `.basedpyright/baseline.json` next to the JSON config select BasedPyright.
+:::info If using BasedPyright
+Follow [Migrate from BasedPyright](../basedpyright.mdx), which covers how
+BasedPyright defaults, rules, and baselines are converted.
 :::
 
 </Since>
@@ -11902,24 +12090,13 @@ across thousands of lines, use a
 [baseline](../../error-suppressions.mdx#baseline-files-experimental) instead:
 
 ```sh
-pyrefly check --baseline="pyrefly-baseline.json" --update-baseline
-pyrefly check --baseline="pyrefly-baseline.json"
+pyrefly check --baseline="pyrefly_baseline.json" --update-baseline
+pyrefly check --baseline="pyrefly_baseline.json"
 ```
 
 A baseline records the current errors in a file rather than in your source, and
 blocks only newly introduced errors while still showing the suppressed
 diagnostics in the IDE.
-
-<Since version="1.5.0">
-
-When a BasedPyright baseline is on disk, <Since version="1.6.0">`pyrefly init` sets
-`baseline-matching-mode = "column-ordered"` and `baseline-auto-update = true`.</Since>
-It asks whether to create `pyrefly_baseline.json` from Pyrefly's current errors,
-not BasedPyright's entries. Yes adds `baseline = "pyrefly_baseline.json"` and
-fills the file; no leaves `baseline` unset and continues with the normal check
-and error-suppression prompt.
-
-</Since>
 
 Whichever you choose, Pyrefly respects `# type: ignore` by default. To also
 honor Pyright's ignores during the transition:

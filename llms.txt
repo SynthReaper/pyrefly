@@ -16,6 +16,7 @@
 - [Import Resolution](/en/docs/import-resolution/): How imports in a given file are found by Pyrefly and their bindings are resolved, including files that are being type checked
 - [Introduction](/en/docs/): Guides and references for all you need to know about Pyrefly type checker and IDE extension.
 - [Installation](/en/docs/installation/): How to install Pyrefly
+- [Migrate from BasedPyright](/en/docs/migrate/basedpyright/): Move a Python project from BasedPyright to Pyrefly: how pyrefly init treats BasedPyright defaults, rules, and baselines, and what to check by hand.
 - [Migrating to Pyrefly](/en/docs/migrating-to-pyrefly/): Start here to move a Python project to Pyrefly from mypy or Pyright, with automatic config conversion, parallel CI, and a suppression or baseline rollout.
 - [Mypy Config to Pyrefly](/en/docs/migrate/mypy/config/): A complete migration reference for translating mypy.ini and [tool.mypy] options into Pyrefly configuration.
 - [Mypy Error Codes to Pyrefly](/en/docs/migrate/mypy/error-codes/): Map mypy error codes to Pyrefly error kinds, with exact automatic migration status and one-to-many compatibility notes.
