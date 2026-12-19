@@ -41,7 +41,7 @@
 <p>Updating Pyrefly to conform to the new test required some care. Our initial implementation caused annotations that used to resolve successfully to produce an error and resolve to a fallback type of <code>Unknown</code>, leading to a widespread loss of type precision in downstream code. We addressed this by making Pyrefly fall back to the old type (in this example, <code>builtins.int</code>) after producing the error.</p>
 <h2 class="anchor anchorWithStickyNavbar_LWe7" id="conclusion">Conclusion<a href="https://pyrefly.org/blog/typing-conformance-passing/#conclusion" class="hash-link" aria-label="Direct link to Conclusion" title="Direct link to Conclusion">​</a></h2>
 <p>What both of these examples highlight is that the conformance tests are not a static target. In one case, we fixed a test rather than changing Pyrefly, and in the other, the spec improved and we updated Pyrefly accordingly. That's what conforming to a living specification looks like: the spec, the conformance tests, and type checkers evolve together.</p>
-<p>But for now, Pyrefly 1.5.0 is at 100% conformance! Give it a try, and let us know how it goes on <a href="https://github.com/pyrefly-org/pyrefly" target="_blank" rel="noopener noreferrer">GitHub</a> or <a href="https://discord.com/invite/Cf7mFQtW7W" target="_blank" rel="noopener noreferrer">Discord</a>.</p>]]></content:encoded>
+<p>But for now, Pyrefly 1.5.0 is at 100% conformance! Give it a try, and let us know how it goes on <a href="https://github.com/pyrefly-org/pyrefly" target="_blank" rel="noopener noreferrer">GitHub</a> or <a href="https://discord.gg/ysRF7sXdMW" target="_blank" rel="noopener noreferrer">Discord</a>.</p>]]></content:encoded>
             <category>typechecking</category>
         </item>
         <item>
@@ -161,7 +161,7 @@
 <p>Thank you to the 81 contributors to v1.5, and to everyone who has filed a bug report.</p>
 <ul>
 <li><a href="https://github.com/pyrefly-org/pyrefly/milestones" target="_blank" rel="noopener noreferrer">GitHub milestones</a>: upcoming releases</li>
-<li><a href="https://discord.gg/Cf7mFQtW7W" target="_blank" rel="noopener noreferrer">Discord</a>: chat with the team</li>
+<li><a href="https://discord.gg/ysRF7sXdMW" target="_blank" rel="noopener noreferrer">Discord</a>: chat with the team</li>
 </ul>]]></content:encoded>
             <category>news</category>
         </item>
@@ -211,7 +211,7 @@
 <h2 class="anchor anchorWithStickyNavbar_LWe7" id="whats-next-and-how-to-get-involved">What's next and how to get involved<a href="https://pyrefly.org/blog/pyrefly-pylance/#whats-next-and-how-to-get-involved" class="hash-link" aria-label="Direct link to What's next and how to get involved" title="Direct link to What's next and how to get involved">​</a></h2>
 <p>We're excited to see more VSCode users get access to the performance enhancements that Pyrefly can bring and we'll be continuing to work with the Microsoft Python team to make your IDE experience even better. If you have feedback on the integration we'd love to hear from you!</p>
 <ul>
-<li><a href="https://discord.gg/Cf7mFQtW7W" target="_blank" rel="noopener noreferrer">Join the Pyrefly Discord</a></li>
+<li><a href="https://discord.gg/ysRF7sXdMW" target="_blank" rel="noopener noreferrer">Join the Pyrefly Discord</a></li>
 <li><a href="https://github.com/microsoft/pylance-release" target="_blank" rel="noopener noreferrer">Open an issue in Pylance</a></li>
 </ul>]]></content:encoded>
             <category>typechecking</category>
@@ -298,7 +298,7 @@
 <p>Thank you to the 66 contributors to v1.4, and to everyone who has filed a bug report.</p>
 <ul>
 <li><a href="https://github.com/pyrefly-org/pyrefly/milestones" target="_blank" rel="noopener noreferrer">GitHub milestones</a>: upcoming releases</li>
-<li><a href="https://discord.gg/Cf7mFQtW7W" target="_blank" rel="noopener noreferrer">Discord</a>: chat with the team</li>
+<li><a href="https://discord.gg/ysRF7sXdMW" target="_blank" rel="noopener noreferrer">Discord</a>: chat with the team</li>
 </ul>]]></content:encoded>
             <category>news</category>
         </item>
@@ -331,7 +331,7 @@
 <p>We still allow and encourage using AI to learn about Pyrefly, investigate issues, write code, validate changes, and any other task that can benefit from AI, as long as you understand and own your AI-assisted contributions.</p>
 <h3 class="anchor anchorWithStickyNavbar_LWe7" id="guidance">Guidance<a href="https://pyrefly.org/blog/building-community/#guidance" class="hash-link" aria-label="Direct link to Guidance" title="Direct link to Guidance">​</a></h3>
 <p>We've expanded our contributing guidelines with sections on <a href="https://github.com/pyrefly-org/pyrefly/blob/main/CONTRIBUTING.md#contributor-etiquette" target="_blank" rel="noopener noreferrer">contributor etiquette</a>, <a href="https://github.com/pyrefly-org/pyrefly/blob/main/CONTRIBUTING.md#getting-started" target="_blank" rel="noopener noreferrer">getting started with your first contribution</a>, and <a href="https://github.com/pyrefly-org/pyrefly/blob/main/CONTRIBUTING.md#making-a-pull-request" target="_blank" rel="noopener noreferrer">creating and managing PRs</a>. We've also fleshed out our PR template to make these guidelines easier to find. We're aiming for these to be helpful, common-sense tips rather than onerous rules.</p>
-<p>Finally, none of these changes are meant to keep people out. By spending less time on slop, we hope to spend more time building a space where contributors learn, grow, and stick around. We're still figuring out the best way to do that, and we expect to keep adjusting as the ways people use AI evolve. If you'd like to contribute, share ideas, or just say hi, you can find us on <a href="https://discord.com/invite/Cf7mFQtW7W" target="_blank" rel="noopener noreferrer">Discord</a> or <a href="https://github.com/pyrefly-org/pyrefly" target="_blank" rel="noopener noreferrer">GitHub</a>.</p>
+<p>Finally, none of these changes are meant to keep people out. By spending less time on slop, we hope to spend more time building a space where contributors learn, grow, and stick around. We're still figuring out the best way to do that, and we expect to keep adjusting as the ways people use AI evolve. If you'd like to contribute, share ideas, or just say hi, you can find us on <a href="https://discord.gg/ysRF7sXdMW" target="_blank" rel="noopener noreferrer">Discord</a> or <a href="https://github.com/pyrefly-org/pyrefly" target="_blank" rel="noopener noreferrer">GitHub</a>.</p>
 <p><em>Any slop in this post is 100% human-generated.</em></p>]]></content:encoded>
             <category>news</category>
             <category>ai-agents</category>
@@ -390,7 +390,7 @@
 <p>You can follow along or contribute through these resources:</p>
 <ul>
 <li><a href="https://github.com/pyrefly-org/pyrefly/milestones" target="_blank" rel="noopener noreferrer"><strong>GitHub milestones</strong></a>: see what's planned for upcoming releases</li>
-<li><a href="https://discord.gg/Cf7mFQtW7W" target="_blank" rel="noopener noreferrer"><strong>Join our Discord</strong></a>: chat with the team and community</li>
+<li><a href="https://discord.gg/ysRF7sXdMW" target="_blank" rel="noopener noreferrer"><strong>Join our Discord</strong></a>: chat with the team and community</li>
 <li><a href="https://github.com/pyrefly-org/pyrefly/issues" target="_blank" rel="noopener noreferrer"><strong>Open an issue</strong></a>: suggest features and report bugs</li>
 </ul>]]></content:encoded>
             <category>news</category>
@@ -447,7 +447,7 @@
 <li><a href="https://github.com/narwhals-dev/narwhals" target="_blank" rel="noopener noreferrer">Narwhals</a>.</li>
 <li><a href="https://github.com/amoffat/sh" target="_blank" rel="noopener noreferrer">sh</a>.</li>
 </ul>
-<p>If you would like to use it in your project and would like any assistance, <a href="https://discord.gg/Cf7mFQtW7W" target="_blank" rel="noopener noreferrer">feel free to reach out</a>, and if you encounter any issues, <a href="https://github.com/pyrefly-org/pyrefly/issues" target="_blank" rel="noopener noreferrer">please do report them</a>!</p>]]></content:encoded>
+<p>If you would like to use it in your project and would like any assistance, <a href="https://discord.gg/ysRF7sXdMW" target="_blank" rel="noopener noreferrer">feel free to reach out</a>, and if you encounter any issues, <a href="https://github.com/pyrefly-org/pyrefly/issues" target="_blank" rel="noopener noreferrer">please do report them</a>!</p>]]></content:encoded>
             <category>typechecking</category>
             <category>news</category>
         </item>
@@ -531,7 +531,7 @@
 <p>Our priorities for v1.3 include reducing false positives, improving performance, and expanding library support. Follow development or get involved through these resources:</p>
 <ul>
 <li><a href="https://github.com/pyrefly-org/pyrefly/milestones" target="_blank" rel="noopener noreferrer"><strong>GitHub milestones</strong></a>: see what's planned for upcoming releases</li>
-<li><a href="https://discord.gg/Cf7mFQtW7W" target="_blank" rel="noopener noreferrer"><strong>Join our Discord</strong></a>: chat with the team and community</li>
+<li><a href="https://discord.gg/ysRF7sXdMW" target="_blank" rel="noopener noreferrer"><strong>Join our Discord</strong></a>: chat with the team and community</li>
 <li><a href="https://github.com/pyrefly-org/pyrefly/issues" target="_blank" rel="noopener noreferrer"><strong>Open an issue</strong></a>: suggest features and report bugs</li>
 </ul>
 <p>Thank you to the 59 contributors who made v1.2 possible, and to everyone who filed an issue or joined a discussion. We look forward to building v1.3 together.</p>]]></content:encoded>
@@ -755,7 +755,7 @@ and try out.</p>
 <h2 class="anchor anchorWithStickyNavbar_LWe7" id="conclusion"><strong>Conclusion</strong><a href="https://pyrefly.org/blog/pyrefly-attrs/#conclusion" class="hash-link" aria-label="Direct link to conclusion" title="Direct link to conclusion">​</a></h2>
 <p>Try <em>attrs</em> support in your own projects and let us know what works and what
 doesn't. You can <a href="https://github.com/pyrefly-org/pyrefly/issues" target="_blank" rel="noopener noreferrer">open an issue on GitHub</a>
-or <a href="https://discord.gg/Cf7mFQtW7W" target="_blank" rel="noopener noreferrer">connect with us on Discord</a>.</p>
+or <a href="https://discord.gg/ysRF7sXdMW" target="_blank" rel="noopener noreferrer">connect with us on Discord</a>.</p>
 <p><em>attrs</em> joins Pydantic and Django in the set of libraries Pyrefly supports without
 a plugin. If there's a particular package you rely on, let us know.</p>]]></content:encoded>
             <category>attrs</category>
@@ -817,7 +817,7 @@ a plugin. If there's a particular package you rely on, let us know.</p>]]></cont
 <h2 class="anchor anchorWithStickyNavbar_LWe7" id="whats-next--how-to-get-involved">What's Next &amp; How to get Involved<a href="https://pyrefly.org/blog/v1.1/#whats-next--how-to-get-involved" class="hash-link" aria-label="Direct link to What's Next &amp; How to get Involved" title="Direct link to What's Next &amp; How to get Involved">​</a></h2>
 <p>As we move towards the next release we'll continue driving down false positives, expanding library support, and shipping improvements on a regular cadence. If you want to follow along or get involved we recommend the following resources:</p>
 <ul>
-<li><a href="https://discord.gg/Cf7mFQtW7W" target="_blank" rel="noopener noreferrer"><strong>Join our Discord</strong></a> — chat with the team and community</li>
+<li><a href="https://discord.gg/ysRF7sXdMW" target="_blank" rel="noopener noreferrer"><strong>Join our Discord</strong></a> — chat with the team and community</li>
 <li><a href="https://github.com/pyrefly-org/pyrefly/issues" target="_blank" rel="noopener noreferrer"><strong>Open an issue</strong></a> — suggest features and report bugs</li>
 </ul>
 <p>Thank you to everyone who helped ship this release. We're grateful for every issue filed, PR submitted, and conversation had, and we look forward to building v1.2 together.</p>]]></content:encoded>
@@ -941,7 +941,7 @@ a plugin. If there's a particular package you rely on, let us know.</p>]]></cont
 <li><strong>Other task types.</strong> Probably the biggest question we have: are there other tasks that perform better with type checking available? SWE-bench is a very unfocused, generic benchmark where tasks really don't have much to do with type checking. So there's a question of whether there are more targeted problems where type checking is much more effective at improving model performance—or where even just the pervasiveness of types helps the model work better.</li>
 </ul>
 <h3 class="anchor anchorWithStickyNavbar_LWe7" id="closing">Closing<a href="https://pyrefly.org/blog/type-checking-agentic-workflows/#closing" class="hash-link" aria-label="Direct link to Closing" title="Direct link to Closing">​</a></h3>
-<p>If you're interested in this problem, please reach out on <a href="https://discord.gg/Cf7mFQtW7W" target="_blank" rel="noopener noreferrer">Discord</a>. This is definitely something we're interested in continuing research about, and we'd love to collaborate on it.</p>
+<p>If you're interested in this problem, please reach out on <a href="https://discord.gg/ysRF7sXdMW" target="_blank" rel="noopener noreferrer">Discord</a>. This is definitely something we're interested in continuing research about, and we'd love to collaborate on it.</p>
 <p>And huge thanks to <a href="https://github.com/grievejia" target="_blank" rel="noopener noreferrer">Jia Chen</a> for putting the experiment together, as well as the rest of the Pyrefly team and our open-source contributors for all the work that's gone into Pyrefly. Thank you.</p>]]></content:encoded>
             <category>typechecking</category>
             <category>ai-agents</category>
@@ -1102,7 +1102,7 @@ a plugin. If there's a particular package you rely on, let us know.</p>]]></cont
 <p>We have already published a guide on <a href="https://pyrefly.org/blog/pyrefly-agentic-loop/" target="_blank" rel="noopener noreferrer">adding Pyrefly to your agentic loop</a>, which walks through two approaches. That said, the AI tooling landscape is evolving fast. How best to integrate type checking into agentic workflows is still a moving target, and results will vary depending on your setup and model. This is something we are actively investigating, and we will keep updating our documentation and blog as we learn more. We would love to hear how you are using Pyrefly with your own agents.</p>
 <h2 class="anchor anchorWithStickyNavbar_LWe7" id="conclusion">Conclusion<a href="https://pyrefly.org/blog/v1.0/#conclusion" class="hash-link" aria-label="Direct link to Conclusion" title="Direct link to Conclusion">​</a></h2>
 <p>When we <a href="https://pyrefly.org/blog/introducing-pyrefly/" target="_blank" rel="noopener noreferrer">released the alpha</a> a year ago, we said we wanted to build a type checker that was performant, worked well in the IDE, had impressive type inference, and was a true open-source collaboration. Thanks to all of our dedicated users and contributors, we feel confident we’ve achieved these goals, and will continue to raise the bar with every release.</p>
-<p>We are just getting started, and whether you’ve been here from the beginning or are just discovering Pyrefly today we would love for you to be part of what comes next. Find us on <a href="https://github.com/pyrefly-org/pyrefly" target="_blank" rel="noopener noreferrer">GitHub</a> and <a href="https://discord.gg/Cf7mFQtW7W" target="_blank" rel="noopener noreferrer">Discord</a> to continue the discussion.</p>
+<p>We are just getting started, and whether you’ve been here from the beginning or are just discovering Pyrefly today we would love for you to be part of what comes next. Find us on <a href="https://github.com/pyrefly-org/pyrefly" target="_blank" rel="noopener noreferrer">GitHub</a> and <a href="https://discord.gg/ysRF7sXdMW" target="_blank" rel="noopener noreferrer">Discord</a> to continue the discussion.</p>
 <hr>
 <!-- -->
 <section data-footnotes="true" class="footnotes"><h2 class="anchor anchorWithStickyNavbar_LWe7 sr-only" id="footnote-label">Footnotes<a href="https://pyrefly.org/blog/v1.0/#footnote-label" class="hash-link" aria-label="Direct link to Footnotes" title="Direct link to Footnotes">​</a></h2>
@@ -1152,7 +1152,7 @@ a plugin. If there's a particular package you rely on, let us know.</p>]]></cont
 <p>This checks whether <code>user</code> is <em>the same object</em> as the <code>Admin</code> class, not whether <code>user</code> is an instance of <code>Admin</code>. What was almost certainly meant was <code>isinstance(user, Admin)</code>. Pyrefly flags this as an <a href="https://pyrefly.org/en/docs/error-kinds/#unnecessary-comparison" target="_blank" rel="noopener noreferrer"><strong><code>unnecessary-comparison</code></strong></a>: using <code>is</code> to compare a value against a type is almost always a mistake.</p>
 <h2 class="anchor anchorWithStickyNavbar_LWe7" id="why-a-type-checker">Why a Type Checker?<a href="https://pyrefly.org/blog/surprising-errors/#why-a-type-checker" class="hash-link" aria-label="Direct link to Why a Type Checker?" title="Direct link to Why a Type Checker?">​</a></h2>
 <p>You might wonder: shouldn't a linter catch these, rather than a type checker? Without an understanding of the types flowing through your program, a linter can see that you wrote <code>if f:</code>, but it might not be able to tell that <code>f</code> is a function, especially if <code>f</code> is imported. Pyrefly's type analysis allows it to report diagnostics that non-type-aware linters cannot detect with confidence.</p>
-<p>To see the full list of error kinds Pyrefly supports and their severity levels, check out our <a href="https://pyrefly.org/en/docs/error-kinds/" target="_blank" rel="noopener noreferrer">error kinds documentation</a>. And if there's a bug pattern you wish we'd catch, let us know on <a href="https://github.com/pyrefly-org/pyrefly/issues" target="_blank" rel="noopener noreferrer">GitHub</a> or <a href="https://discord.gg/Cf7mFQtW7W" target="_blank" rel="noopener noreferrer">Discord</a>.</p>]]></content:encoded>
+<p>To see the full list of error kinds Pyrefly supports and their severity levels, check out our <a href="https://pyrefly.org/en/docs/error-kinds/" target="_blank" rel="noopener noreferrer">error kinds documentation</a>. And if there's a bug pattern you wish we'd catch, let us know on <a href="https://github.com/pyrefly-org/pyrefly/issues" target="_blank" rel="noopener noreferrer">GitHub</a> or <a href="https://discord.gg/ysRF7sXdMW" target="_blank" rel="noopener noreferrer">Discord</a>.</p>]]></content:encoded>
             <category>typechecking</category>
         </item>
         <item>
