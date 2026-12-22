@@ -3537,6 +3537,10 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                     .mk_type_of(self.heap.mk_self_type(classtype.clone())),
                 self.heap.mk_self_type(classtype),
             ),
+            DescriptorBase::MetaclassInstance { cls, metaclass } => (
+                self.heap.mk_type_of(self.heap.mk_class_type(metaclass)),
+                cls.to_type(self.heap),
+            ),
             DescriptorBase::ClassDef(class_base) => {
                 (class_base.to_type(self.heap), self.heap.mk_none())
             }
@@ -3569,6 +3573,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         let instance = match base {
             DescriptorBase::Instance(ct) => self.heap.mk_class_type(ct),
             DescriptorBase::SelfInstance(ct) => self.heap.mk_self_type(ct),
+            DescriptorBase::MetaclassInstance { cls, .. } => cls.to_type(self.heap),
             DescriptorBase::ClassDef(_) => {
                 unreachable!("descriptor setter is never called on a class")
             }

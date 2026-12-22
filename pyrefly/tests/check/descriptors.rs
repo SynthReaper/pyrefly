@@ -2495,7 +2495,6 @@ v = C().d  # E: Missing argument `extra` in function `foo.D.__get__`  # E: Expec
 );
 
 testcase!(
-    bug = "A descriptor on a metaclass should get the class, not the metaclass, as `instance`",
     test_metaclass_descriptor_get_receives_class,
     r#"
 from typing import ClassVar, Generic, TypeVar, assert_type
@@ -2514,12 +2513,11 @@ class Model(metaclass=ModelBase): ...
 
 class Article(Model): ...
 
-assert_type(Article.objects, Manager[Article])  # E: assert_type(Manager[Unknown], Manager[Article]) failed  # E: Argument `ModelBase` is not assignable to parameter `instance` with type `type[@_]` in function `DefaultManager.__get__`
+assert_type(Article.objects, Manager[Article])
     "#,
 );
 
 testcase!(
-    bug = "A descriptor on a metaclass should get the class, not the metaclass, as `instance`",
     test_metaclass_descriptor_set_receives_class,
     r#"
 class Field:
@@ -2531,8 +2529,8 @@ class ModelBase(type):
 
 class Model(metaclass=ModelBase): ...
 
-Model.field = 1  # E: Argument `ModelBase` is not assignable to parameter `instance` with type `type[Model]` in function `Field.__set__`
-Model.field = "x"  # E: Argument `ModelBase` is not assignable to parameter `instance` with type `type[Model]` in function `Field.__set__`  # E: Argument `Literal['x']` is not assignable to parameter `value` with type `int` in function `Field.__set__`
+Model.field = 1
+Model.field = "x"  # E: Argument `Literal['x']` is not assignable to parameter `value` with type `int` in function `Field.__set__`
     "#,
 );
 

@@ -167,12 +167,15 @@ impl<'a> Instance<'a> {
                 DescriptorBase::SelfInstance(ClassType::new(self.class.dupe(), self.targs.clone()))
             }
             InstanceKind::ClassType(cls) => DescriptorBase::Instance((*cls).clone()),
+            InstanceKind::Metaclass(cls) => DescriptorBase::MetaclassInstance {
+                cls: cls.clone(),
+                metaclass: ClassType::new(self.class.dupe(), self.targs.clone()),
+            },
             // A descriptor is never constructed for a TypedDict field, which is a dict key
             // rather than an attribute, so `TypedDict` needs no special case here.
             // TODO(rechen): a descriptor in a TypedDict should be an error at class creation time.
             InstanceKind::TypedDict
             | InstanceKind::Protocol(..)
-            | InstanceKind::Metaclass(..)
             | InstanceKind::TypeVar(..)
             | InstanceKind::LiteralString => {
                 DescriptorBase::Instance(ClassType::new(self.class.dupe(), self.targs.clone()))
