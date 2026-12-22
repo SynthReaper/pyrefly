@@ -101,6 +101,44 @@ def f(x: Meta):
 );
 
 testcase!(
+    bug = "`type[Self]` and `type[T]` are instances of the metaclass of the class or bound",
+    test_self_and_type_var_class_objects_are_metaclass_instances,
+    r#"
+from typing import Any
+class Meta(type): pass
+class OtherMeta(type): pass
+class C(metaclass=Meta):
+    @classmethod
+    def from_cls(cls) -> Meta:
+        return cls  # E: Returned type `type[Self@C]` is not assignable to declared return type `Meta`
+    def from_type_of_self(self) -> Meta:
+        return type(self)  # E: Returned type `type[Self@C]` is not assignable to declared return type `Meta`
+class D(metaclass=Meta): pass
+
+def from_bound[T: C](cls: type[T]) -> Meta:
+    return cls  # E: Returned type `type[T]` is not assignable to declared return type `Meta`
+
+def from_constraints[T: (C, D)](cls: type[T]) -> Meta:
+    return cls  # E: Returned type `type[T]` is not assignable to declared return type `Meta`
+
+def from_bound_other_metaclass[T: C](cls: type[T]) -> OtherMeta:
+    return cls  # E: Returned type `type[T]` is not assignable to declared return type `OtherMeta`
+
+class Plain: pass
+
+def from_constraints_one_other_metaclass[T: (C, Plain)](cls: type[T]) -> Meta:
+    return cls  # E: Returned type `type[T]` is not assignable to declared return type `Meta`
+
+# `AnyBaseMeta` has no `type` in its MRO, so `type[Self@E]` must still be accepted where `type` is expected.
+class AnyBaseMeta(Any): pass
+class E(metaclass=AnyBaseMeta):
+    @classmethod
+    def is_instance(cls, x: object) -> bool:
+        return isinstance(x, cls)
+"#,
+);
+
+testcase!(
     test_generic_class_object_subtyping,
     r#"
 class A[T]: pass
