@@ -69,6 +69,7 @@ use ruff_text_size::Ranged;
 use ruff_text_size::TextRange;
 use starlark_map::Hashed;
 use starlark_map::small_map::SmallMap;
+use starlark_map::small_set::SmallSet;
 use vec1::Vec1;
 
 use crate::alt::alias_expansion::TupleAliasCost;
@@ -366,6 +367,8 @@ struct Traces {
     invoked_properties: SmallMap<TextRange, Arc<Type>>,
     /// A map from expression range to expected type at that position (for type checking)
     expected_types: SmallMap<TextRange, Arc<Type>>,
+    /// The ranges of the definitions whose types the solver inferred from their first uses.
+    first_use_inferences: SmallSet<TextRange>,
 }
 
 impl Traces {
@@ -383,6 +386,8 @@ impl Traces {
         for (k, v) in side_effects.expected_types {
             self.expected_types.insert(k, v);
         }
+        self.first_use_inferences
+            .extend(side_effects.first_use_inferences);
     }
 }
 
@@ -394,6 +399,7 @@ pub(crate) struct TraceSideEffects {
     pub(crate) overloaded_callees: SmallMap<TextRange, OverloadedCallee>,
     pub(crate) invoked_properties: SmallMap<TextRange, Arc<Type>>,
     pub(crate) expected_types: SmallMap<TextRange, Arc<Type>>,
+    pub(crate) first_use_inferences: SmallSet<TextRange>,
 }
 
 impl VisitMut<Type> for TraceSideEffects {
@@ -440,6 +446,7 @@ impl TraceSideEffects {
                 }
             }
         }
+        self.first_use_inferences.extend(other.first_use_inferences);
     }
 }
 
@@ -2171,6 +2178,15 @@ impl Answers {
         Some(lock.types.get(&range)?.as_ref().clone())
     }
 
+    /// Whether the solver inferred the type of the definition at `range` from its first use: the
+    /// value of an unannotated assignment had a partial type, as `[]` does, which the first use of
+    /// the name pins. Only a module solved with traces records this.
+    pub(crate) fn inferred_from_first_use(&self, range: TextRange) -> bool {
+        self.trace
+            .as_ref()
+            .is_some_and(|trace| trace.lock().first_use_inferences.contains(&range))
+    }
+
     pub(crate) fn get_expected_type_trace(&self, range: TextRange) -> Option<Type> {
         let lock = self.trace.as_ref()?.lock();
         Some(lock.expected_types.get(&range)?.as_ref().clone())
@@ -2429,6 +2445,14 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         if self.current().trace.is_some() && !loc.is_empty() {
             self.trace_state()
                 .record_type_trace(loc, Arc::new(ty.clone()));
+        }
+    }
+
+    /// Record that the type of the definition at `range` was inferred from its first use (see
+    /// `Answers::inferred_from_first_use`).
+    pub(crate) fn record_first_use_inference(&self, range: TextRange) {
+        if self.current().trace.is_some() {
+            self.trace_state().record_first_use_inference(range);
         }
     }
 }

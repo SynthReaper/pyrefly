@@ -41,6 +41,8 @@ pub(crate) fn set_display_pos_fragment(url: &mut Uri, pos: DisplayPos) {
 // Uri::from_file_path which is not available in wasm builds.
 #[cfg(not(target_arch = "wasm32"))]
 mod impl_ {
+    use std::ops::ControlFlow;
+
     use lsp_types::Uri;
     use pyrefly_build::handle::Handle;
     use pyrefly_graph::index::Idx;
@@ -58,6 +60,7 @@ mod impl_ {
     use starlark_map::Hashed;
     use starlark_map::small_set::SmallSet;
 
+    use crate::alt::answers::Answers;
     use crate::binding::binding::Binding;
     use crate::binding::binding::FirstUse;
     use crate::binding::binding::Key;
@@ -204,52 +207,43 @@ mod impl_ {
             })
     }
 
-    fn definition_short_identifier(bindings: &Bindings, idx: Idx<Key>) -> Option<ShortIdentifier> {
-        let mut current = idx;
-        let mut seen = SmallSet::new();
-        loop {
-            if seen.contains(&current) {
-                return None;
-            }
-            seen.insert(current);
-            let current_key = bindings.idx_to_key(current);
-            if let Key::Definition(short_identifier) = current_key {
-                return Some(*short_identifier);
-            }
-            match bindings.get(current) {
-                Binding::Narrow(next, ..) => current = *next,
-                binding if let Some(next) = binding.forward_target() => current = next,
-                Binding::LoopPhi(phi) => current = phi.entering,
-                // A value that a join takes only where its path is live is defined where the
-                // value is.
-                Binding::Gated(x) => current = x.1,
-                // A class body's read that may find the module's or the builtins' binding is
-                // defined where the class binds the name.
-                Binding::ClassFallback(x) => current = x.class,
-                // All branches of a Phi node originate from the same variable definition,
-                // so any branch will lead to the same Key::Definition. We follow the first.
-                Binding::Phi(_, branches, _) if !branches.is_empty() => {
-                    current = branches[0].value_key;
-                }
-                _ => return None,
-            }
+    /// The definition at `idx`, or else the only definition whose value reaches a read whose value
+    /// is `idx`. A `del` of the name gives its paths no value. A read that several definitions
+    /// reach, as after an `if` that assigns the name on both branches, has a type that no single
+    /// first use inferred.
+    fn only_definition(bindings: &Bindings, idx: Idx<Key>) -> Option<Idx<Key>> {
+        if matches!(bindings.idx_to_key(idx), Key::Definition(_)) {
+            return Some(idx);
         }
+        let mut only = None;
+        let several = bindings
+            .use_def()
+            .walk(idx, |end| {
+                if only == Some(end) || matches!(bindings.idx_to_key(end), Key::Delete(_)) {
+                    return ControlFlow::Continue(());
+                }
+                match only.replace(end) {
+                    None => ControlFlow::Continue(()),
+                    Some(_) => ControlFlow::Break(()),
+                }
+            })
+            .is_break();
+        only.filter(|&end| !several && matches!(bindings.idx_to_key(end), Key::Definition(_)))
     }
 
     fn first_use_source_for_key(
-        bindings: &Bindings,
+        answers: &Answers,
         module: &Module,
         idx: Idx<Key>,
         hover_position: TextSize,
     ) -> Option<String> {
-        let def_identifier = definition_short_identifier(bindings, idx)?;
-        let key = Key::Definition(def_identifier);
-        if !bindings.is_valid_key(&key) {
-            return None;
-        }
-        let idx = bindings.key_to_idx(&key);
-        match bindings.get(idx) {
-            Binding::NameAssign(na) if let FirstUse::UsedBy(use_idx) = na.first_use => {
+        let bindings = answers.bindings();
+        let definition = only_definition(bindings, idx)?;
+        match bindings.get(definition) {
+            Binding::NameAssign(na)
+                if let FirstUse::UsedBy(use_idx) = na.first_use
+                    && answers.inferred_from_first_use(bindings.idx_to_key(definition).range()) =>
+            {
                 let use_range = bindings.idx_to_key(use_idx).range();
                 if use_range.contains(hover_position) {
                     return None;
@@ -311,7 +305,7 @@ mod impl_ {
             return narrow_sources_for_key(bindings, &module, idx, facet.as_ref());
         }
         let mut sources = narrow_sources_for_key(bindings, &module, idx, None);
-        if let Some(first_use_source) = first_use_source_for_key(bindings, &module, idx, position) {
+        if let Some(first_use_source) = first_use_source_for_key(&answers, &module, idx, position) {
             sources.push(first_use_source);
         }
         sources

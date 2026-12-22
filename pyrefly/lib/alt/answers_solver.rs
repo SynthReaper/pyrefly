@@ -2232,6 +2232,8 @@ impl ThreadState {
             sink.invoked_properties
                 .extend(traces.invoked_properties.clone());
             sink.expected_types.extend(traces.expected_types.clone());
+            sink.first_use_inferences
+                .extend(traces.first_use_inferences.iter().copied());
         }
     }
 
@@ -2267,6 +2269,13 @@ impl ThreadState {
     pub(crate) fn record_property_getter_trace(&self, loc: TextRange, ty: Arc<Type>) {
         if let Some(sink) = self.trace_sink.borrow_mut().as_mut() {
             sink.invoked_properties.insert(loc, ty);
+        }
+    }
+
+    /// Append the range of a definition whose type its first use inferred to the active sink.
+    pub(crate) fn record_first_use_inference(&self, range: TextRange) {
+        if let Some(sink) = self.trace_sink.borrow_mut().as_mut() {
+            sink.first_use_inferences.insert(range);
         }
     }
 }

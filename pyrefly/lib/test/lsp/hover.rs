@@ -6432,8 +6432,192 @@ def f(x: Foo):
     );
 }
 
-// A class body's read that may fall back to the module's binding shows the kind and the first use
-// of the class's binding.
+// A read that the definitions on both branches of an `if` reach has a type that no single first use
+// inferred.
+#[test]
+fn hover_shows_no_first_use_for_definitions_on_two_branches() {
+    let code = r#"
+def c() -> bool: ...
+if c():
+    foo = []
+    foo.append(1)
+else:
+    foo = ["a"]
+foo
+#^
+"#;
+    let report = get_batched_lsp_operations_report(&[("main", code)], |state, handle, position| {
+        match get_hover(&state.transaction(), handle, position, false) {
+            Some(Hover {
+                contents: Contents::MarkupContent(markup),
+                ..
+            }) => markup.value,
+            _ => "None".to_owned(),
+        }
+    });
+    assert_eq!(
+        r#"
+# main.py
+8 | foo
+     ^
+```python
+(variable) foo: list[int] | list[str]
+```
+"#
+        .trim(),
+        report.trim(),
+    );
+}
+
+// An item write keeps the value of the name, so a read after it shows the first use that inferred
+// the type of the name's only definition.
+#[test]
+fn hover_shows_first_use_after_item_write() {
+    let code = r#"
+foo = {}
+foo["a"] = 1
+foo
+#^
+"#;
+    let report = get_batched_lsp_operations_report(&[("main", code)], |state, handle, position| {
+        match get_hover(&state.transaction(), handle, position, false) {
+            Some(Hover {
+                contents: Contents::MarkupContent(markup),
+                ..
+            }) => markup.value,
+            _ => "None".to_owned(),
+        }
+    });
+    assert_eq!(
+        r#"
+# main.py
+4 | foo
+     ^
+```python
+(variable) foo: dict[str, int]
+```
+---
+**Type source**
+- Inferred from first use at 3:1: `foo`
+"#
+        .trim(),
+        report.trim(),
+    );
+}
+
+// A first use infers only the parts of a type that the assignment leaves unknown, as `[]` does. The
+// first uses of a class instance and of a literal infer nothing.
+#[test]
+fn hover_shows_no_first_use_that_infers_nothing() {
+    let code = r#"
+class Foo:
+    attr: int = 0
+foo = Foo()
+print(foo)
+foo
+#^
+bar = 1
+print(bar)
+bar
+#^
+"#;
+    let report = get_batched_lsp_operations_report(&[("main", code)], |state, handle, position| {
+        match get_hover(&state.transaction(), handle, position, false) {
+            Some(Hover {
+                contents: Contents::MarkupContent(markup),
+                ..
+            }) => markup.value,
+            _ => "None".to_owned(),
+        }
+    });
+    assert_eq!(
+        r#"
+# main.py
+6 | foo
+     ^
+```python
+(variable) foo: Foo
+```
+
+10 | bar
+      ^
+```python
+(variable) bar: Literal[1]
+```
+"#
+        .trim(),
+        report.trim(),
+    );
+}
+
+// Nor does an attribute write to a class instance.
+#[test]
+fn hover_shows_no_first_use_after_attribute_write_that_infers_nothing() {
+    let code = r#"
+class Foo:
+    attr: int = 0
+foo = Foo()
+foo.attr = 1
+foo
+#^
+"#;
+    let report = get_batched_lsp_operations_report(&[("main", code)], |state, handle, position| {
+        match get_hover(&state.transaction(), handle, position, false) {
+            Some(Hover {
+                contents: Contents::MarkupContent(markup),
+                ..
+            }) => markup.value,
+            _ => "None".to_owned(),
+        }
+    });
+    assert_eq!(
+        r#"
+# main.py
+6 | foo
+     ^
+```python
+(variable) foo: Foo
+```
+"#
+        .trim(),
+        report.trim(),
+    );
+}
+
+// The type of an annotated name comes from its annotation, not from its first use.
+#[test]
+fn hover_shows_no_first_use_for_annotated_name() {
+    let code = r#"
+foo: list[int] = []
+foo.append(1)
+foo
+#^
+"#;
+    let report = get_batched_lsp_operations_report(&[("main", code)], |state, handle, position| {
+        match get_hover(&state.transaction(), handle, position, false) {
+            Some(Hover {
+                contents: Contents::MarkupContent(markup),
+                ..
+            }) => markup.value,
+            _ => "None".to_owned(),
+        }
+    });
+    assert_eq!(
+        r#"
+# main.py
+4 | foo
+     ^
+```python
+(variable) foo: list[int]
+```
+"#
+        .trim(),
+        report.trim(),
+    );
+}
+
+// A class body's read that may fall back to the module's binding shows the kind of the class's
+// binding. The module's binding may be its value too, so no single first use inferred its type.
 #[test]
 fn hover_class_read_that_may_fall_back_to_module() {
     let code = r#"
@@ -6463,9 +6647,6 @@ class Foo:
 ```python
 (variable) foo: Literal[0] | list[int]
 ```
----
-**Type source**
-- Inferred from first use at 7:9: `foo.append(1)`
 "#
         .trim(),
         report.trim(),

@@ -3524,6 +3524,10 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         if !has_partial_types {
             return type_info;
         }
+        // Only the first use of this definition sees its partial answer, so every calculation of
+        // this key computes the raw type from the same binding and answers and records the same
+        // fact, whichever of them commits.
+        self.record_first_use_inference(self.bindings().idx_to_key(def_idx).range());
 
         // Step 3: Store partial answer that the first-use solve will read and potentially pin.
         self.store_partial_answer(def_idx, Arc::new(type_info.clone()));
