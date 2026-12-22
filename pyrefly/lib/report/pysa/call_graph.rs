@@ -13,6 +13,7 @@ use std::ops::Not;
 use std::sync::OnceLock;
 
 use dupe::Dupe;
+use fxhash::FxHashMap;
 use itertools::Either;
 use itertools::Itertools;
 use pyrefly_python::ast::Ast;
@@ -538,21 +539,21 @@ impl MaybeResolved<Vec1<PysaCallTarget<FunctionRef>>> {
                 call_targets: call_targets.into_vec(),
                 new_targets: vec![],
                 init_targets: vec![],
-                higher_order_parameters: HashMap::new(),
+                higher_order_parameters: FxHashMap::default(),
                 unresolved: Unresolved::False,
             },
             MaybeResolved::PartiallyResolved(call_targets, unresolved) => CallCallees {
                 call_targets: call_targets.into_vec(),
                 new_targets: vec![],
                 init_targets: vec![],
-                higher_order_parameters: HashMap::new(),
+                higher_order_parameters: FxHashMap::default(),
                 unresolved: Unresolved::True(unresolved),
             },
             MaybeResolved::Unresolved(unresolved) => CallCallees {
                 call_targets: vec![],
                 new_targets: vec![],
                 init_targets: vec![],
-                higher_order_parameters: HashMap::new(),
+                higher_order_parameters: FxHashMap::default(),
                 unresolved: Unresolved::True(unresolved),
             },
         }
@@ -617,8 +618,8 @@ pub(crate) struct CallCallees<Function: FunctionTrait> {
     pub(crate) init_targets: Vec<PysaCallTarget<Function>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) new_targets: Vec<PysaCallTarget<Function>>,
-    #[serde(skip_serializing_if = "HashMap::is_empty")]
-    pub(crate) higher_order_parameters: HashMap<u32, HigherOrderParameter<Function>>,
+    #[serde(skip_serializing_if = "FxHashMap::is_empty")]
+    pub(crate) higher_order_parameters: FxHashMap<u32, HigherOrderParameter<Function>>,
     #[serde(skip_serializing_if = "Unresolved::is_resolved")]
     pub(crate) unresolved: Unresolved,
 }
@@ -629,7 +630,7 @@ impl<Function: FunctionTrait> CallCallees<Function> {
             call_targets: vec![],
             init_targets: vec![],
             new_targets: vec![],
-            higher_order_parameters: HashMap::new(),
+            higher_order_parameters: FxHashMap::default(),
             unresolved: Unresolved::False,
         }
     }
@@ -639,7 +640,7 @@ impl<Function: FunctionTrait> CallCallees<Function> {
             call_targets: call_targets.into_vec(),
             init_targets: vec![],
             new_targets: vec![],
-            higher_order_parameters: HashMap::new(),
+            higher_order_parameters: FxHashMap::default(),
             unresolved: Unresolved::False,
         }
     }
@@ -649,7 +650,7 @@ impl<Function: FunctionTrait> CallCallees<Function> {
             call_targets: vec![],
             init_targets: vec![],
             new_targets: vec![],
-            higher_order_parameters: HashMap::new(),
+            higher_order_parameters: FxHashMap::default(),
             unresolved: Unresolved::True(unresolved),
         }
     }
@@ -716,7 +717,7 @@ impl<Function: FunctionTrait> CallCallees<Function> {
 
     fn with_higher_order_parameters(
         &mut self,
-        higher_order_parameters: HashMap<u32, HigherOrderParameter<Function>>,
+        higher_order_parameters: FxHashMap<u32, HigherOrderParameter<Function>>,
     ) {
         self.higher_order_parameters = higher_order_parameters;
     }
@@ -1128,12 +1129,12 @@ impl<Function: FunctionTrait> ExpressionCallees<Function> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct CallGraph<ExpressionId: ExpressionIdTrait, Function: FunctionTrait>(
-    HashMap<ExpressionId, ExpressionCallees<Function>>,
+    FxHashMap<ExpressionId, ExpressionCallees<Function>>,
 );
 
 impl<ExpressionId: ExpressionIdTrait, Function: FunctionTrait> CallGraph<ExpressionId, Function> {
     #[cfg(test)]
-    pub(crate) fn from_map(map: HashMap<ExpressionId, ExpressionCallees<Function>>) -> Self {
+    pub(crate) fn from_map(map: FxHashMap<ExpressionId, ExpressionCallees<Function>>) -> Self {
         Self(map)
     }
 
@@ -1144,7 +1145,7 @@ impl<ExpressionId: ExpressionIdTrait, Function: FunctionTrait> CallGraph<Express
         self.0.into_iter()
     }
 
-    pub(crate) fn as_map(&self) -> &HashMap<ExpressionId, ExpressionCallees<Function>> {
+    pub(crate) fn as_map(&self) -> &FxHashMap<ExpressionId, ExpressionCallees<Function>> {
         &self.0
     }
 
@@ -1159,22 +1160,22 @@ impl<ExpressionId: ExpressionIdTrait, Function: FunctionTrait> Default
     for CallGraph<ExpressionId, Function>
 {
     fn default() -> Self {
-        Self(HashMap::new())
+        Self(FxHashMap::default())
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CallGraphs<ExpressionId: ExpressionIdTrait, Function: FunctionTrait>(
-    HashMap<Function, CallGraph<ExpressionId, Function>>,
+    FxHashMap<Function, CallGraph<ExpressionId, Function>>,
 );
 
 impl<ExpressionId: ExpressionIdTrait, Function: FunctionTrait> CallGraphs<ExpressionId, Function> {
     pub(crate) fn new() -> Self {
-        Self(HashMap::new())
+        Self(FxHashMap::default())
     }
 
     #[cfg(test)]
-    pub(crate) fn from_map(map: HashMap<Function, CallGraph<ExpressionId, Function>>) -> Self {
+    pub(crate) fn from_map(map: FxHashMap<Function, CallGraph<ExpressionId, Function>>) -> Self {
         Self(map)
     }
 
@@ -1530,7 +1531,7 @@ enum ResolveCallCallees {
 struct ResolveCallResult {
     callees: ResolveCallCallees,
     // None if resolve_call() was called with resolve_higher_order_parameters = false.
-    higher_order_parameters: Option<HashMap<u32, HigherOrderParameter<FunctionRef>>>,
+    higher_order_parameters: Option<FxHashMap<u32, HigherOrderParameter<FunctionRef>>>,
 }
 
 impl ResolveCallResult {
@@ -2209,7 +2210,7 @@ impl<'a> CallGraphVisitor<'a> {
             call_targets: vec![],
             init_targets: init_targets.map(Vec1::into_vec).unwrap_or(vec![]),
             new_targets: new_targets.map(Vec1::into_vec).unwrap_or(vec![]),
-            higher_order_parameters: HashMap::new(),
+            higher_order_parameters: FxHashMap::default(),
             unresolved: init_unresolved.join(new_unresolved),
         }
     }
@@ -2822,7 +2823,7 @@ impl<'a> CallGraphVisitor<'a> {
                     .collect::<Vec<_>>(),
                 init_targets: vec![],
                 new_targets: vec![],
-                higher_order_parameters: HashMap::new(),
+                higher_order_parameters: FxHashMap::default(),
                 unresolved: Unresolved::False,
             }
         };
@@ -2860,10 +2861,10 @@ impl<'a> CallGraphVisitor<'a> {
     /// with the callable class type, it likely just passes it through without calling.
     fn filter_implicit_dunder_calls(
         &self,
-        mut higher_order_parameters: HashMap<u32, HigherOrderParameter<FunctionRef>>,
+        mut higher_order_parameters: FxHashMap<u32, HigherOrderParameter<FunctionRef>>,
         callee: &Expr,
         outer_call_targets: &[PysaCallTarget<FunctionRef>],
-    ) -> HashMap<u32, HigherOrderParameter<FunctionRef>> {
+    ) -> FxHashMap<u32, HigherOrderParameter<FunctionRef>> {
         // Only filter when there's exactly one outer callee target.
         if outer_call_targets.len() != 1 {
             return higher_order_parameters;
@@ -2918,9 +2919,9 @@ impl<'a> CallGraphVisitor<'a> {
     fn resolve_higher_order_parameters(
         &self,
         call_arguments: Option<&ruff_python_ast::Arguments>,
-    ) -> HashMap<u32, HigherOrderParameter<FunctionRef>> {
+    ) -> FxHashMap<u32, HigherOrderParameter<FunctionRef>> {
         if call_arguments.is_none() {
-            return HashMap::new();
+            return FxHashMap::default();
         }
         call_arguments
             .unwrap()

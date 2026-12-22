@@ -6,18 +6,20 @@
  */
 
 use std::collections::HashMap;
+use std::hash::BuildHasher;
 use std::hash::Hash;
 
 /// Collects all key-value pairs from the iterator into a HashMap,
 /// but fails if there are duplicate keys.
 /// This is similar to `.collect::<HashMap<K, V>>()`.
-fn collect_no_duplicate_keys<K, V>(
+fn collect_no_duplicate_keys<K, V, S>(
     mut iter: impl Iterator<Item = (K, V)>,
-) -> Result<HashMap<K, V>, ()>
+) -> Result<HashMap<K, V, S>, ()>
 where
     K: Eq + Hash,
+    S: BuildHasher + Default,
 {
-    let result = HashMap::with_capacity(iter.size_hint().0);
+    let result = HashMap::with_capacity_and_hasher(iter.size_hint().0, S::default());
     iter.try_fold(result, |mut result, (k, v)| {
         if result.insert(k, v).is_some() {
             Err(())
@@ -34,7 +36,9 @@ pub(crate) trait CollectNoDuplicateKeys {
     /// Collects all key-value pairs from the iterator into a HashMap,
     /// but fails if there are duplicate keys.
     /// This is similar to `.collect::<HashMap<K, V>>()`.
-    fn collect_no_duplicate_keys(self) -> Result<HashMap<Self::Key, Self::Value>, ()>
+    fn collect_no_duplicate_keys<S: BuildHasher + Default>(
+        self,
+    ) -> Result<HashMap<Self::Key, Self::Value, S>, ()>
     where
         Self::Key: Eq + Hash;
 }
@@ -46,7 +50,9 @@ where
 {
     type Key = K;
     type Value = V;
-    fn collect_no_duplicate_keys(self) -> Result<HashMap<Self::Key, Self::Value>, ()> {
+    fn collect_no_duplicate_keys<S: BuildHasher + Default>(
+        self,
+    ) -> Result<HashMap<Self::Key, Self::Value, S>, ()> {
         collect_no_duplicate_keys(self)
     }
 }

@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+use std::borrow::Cow;
 use std::ops::Not;
 
 #[cfg(test)]
@@ -386,10 +387,25 @@ fn get_classes_of_type(type_: &Type, context: &ModuleContext) -> ClassNamesFromT
 
 /// Apply normalization to a type before exporting it to Pysa.
 pub(crate) fn preprocess_type(type_: &Type, context: &ModuleAnswersContext) -> Type {
-    let type_ = type_.clone();
+    preprocess_type_cow(type_, context).into_owned()
+}
+
+/// `preprocess_type`, without a copy of `type_` when it does not change it.
+fn preprocess_type_cow<'a>(type_: &'a Type, context: &ModuleAnswersContext) -> Cow<'a, Type> {
+    // What `Type::promote` and `strip_self_type` may change: literals of any style, truthiness
+    // markers and `Self`.
+    let changes = type_.any(|ty| match ty {
+        Type::Literal(_) | Type::LiteralString(_) => true,
+        Type::Intersect(intersect) => intersect.0.iter().any(Type::is_truthiness_marker),
+        Type::SelfType(_) => true,
+        _ => false,
+    });
+    if !changes {
+        return Cow::Borrowed(type_);
+    }
     // Promote `Literal[..]` into `str` or `int`.
-    let type_ = type_.promote(&context.stdlib);
-    strip_self_type(context.answers.heap(), type_)
+    let type_ = type_.clone().promote(&context.stdlib);
+    Cow::Owned(strip_self_type(context.answers.heap(), type_))
 }
 
 impl PysaType {
@@ -489,7 +505,7 @@ pub(crate) struct ScalarTypeProperties {
 
 impl ScalarTypeProperties {
     pub(crate) fn from_type(type_: &Type, context: &ModuleContext) -> ScalarTypeProperties {
-        let type_ = preprocess_type(type_, &context.answers_context);
+        let type_ = preprocess_type_cow(type_, &context.answers_context);
         Self::from_preprocessed_type(&type_, context)
     }
 
