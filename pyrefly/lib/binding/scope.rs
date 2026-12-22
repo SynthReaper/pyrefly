@@ -335,6 +335,16 @@ enum StaticStyle {
     NestedGlobal { one_body: bool },
 }
 
+/// A write through `global` or `nonlocal` in a class body. A class body runs at the class
+/// statement, so the write is in the flow of the enclosing scope at that point.
+pub(crate) struct ClassCapturedWrite {
+    name: Name,
+    kind: MutableCaptureKind,
+    idx: Idx<Key>,
+    /// Some path through the class body leaves the name unwritten.
+    possibly_unwritten: bool,
+}
+
 /// Information about a mutable capture.
 ///
 /// We track:
@@ -1540,6 +1550,9 @@ struct ScopeClass {
     nn_module_registrations: NNModuleRegistrations,
     has_protocol_base: bool,
     docstring_range: Option<TextRange>,
+    /// Names that classes nested in this body write through `global` or `nonlocal` without this
+    /// body binding them, whose writes are in this body's flow (see `ClassCapturedWrite`).
+    nested_captured_writes: SmallMap<Name, MutableCaptureKind>,
 }
 
 impl ScopeClass {
@@ -1560,6 +1573,7 @@ impl ScopeClass {
             nn_module_registrations: SmallMap::new(),
             has_protocol_base,
             docstring_range,
+            nested_captured_writes: SmallMap::new(),
         }
     }
 
@@ -6319,6 +6333,7 @@ impl Scopes {
         SmallMap<Name, (ClassFieldDefinition, TextRange, InitializedInClass)>,
         NNModuleRegistrations,
         Vec<(Name, Idx<KeyAnnotation>, Idx<KeyAnnotation>)>,
+        Vec<ClassCapturedWrite>,
     ) {
         let mut field_definitions = SmallMap::new();
         let ScopeTreeNode {
@@ -6338,6 +6353,7 @@ impl Scopes {
         // field definitions — a Final field is legally uninitialized in the class body if it
         // appears in such a method.
         let nn_module_registrations = mem::take(&mut class_scope.nn_module_registrations);
+        let nested_captured_writes = mem::take(&mut class_scope.nested_captured_writes);
         let attributes_set_on_new_instance =
             mem::take(&mut class_scope.attributes_set_on_new_instance);
         let method_attrs: Vec<_> = class_scope.method_defined_attributes().collect();
@@ -6353,6 +6369,37 @@ impl Scopes {
             }
         }
 
+        let captured = class_body
+            .stat
+            .0
+            .iter()
+            .filter_map(|(name, static_info)| match &static_info.style {
+                StaticStyle::MutableCapture(capture) => Some((name, capture.kind)),
+                _ => None,
+            })
+            .chain(
+                nested_captured_writes
+                    .iter()
+                    .map(|(name, kind)| (name, *kind)),
+            );
+        let captured_writes = captured
+            .filter_map(|(name, kind)| {
+                let value = class_body
+                    .flow
+                    .final_entry_mut(Hashed::new(name))?
+                    .value
+                    .as_ref()?;
+                Some(ClassCapturedWrite {
+                    name: name.clone(),
+                    kind,
+                    idx: value.idx.after_loops(),
+                    possibly_unwritten: matches!(
+                        value.style,
+                        FlowStyle::PossiblyUninitialized | FlowStyle::MaybeInitialized(_)
+                    ),
+                })
+            })
+            .collect();
         class_body
             .stat
             .0
@@ -6586,7 +6633,12 @@ impl Scopes {
             class_body.flow_barrier,
         );
         self.pop(); // Also pop the annotation scope that wrapped the class body.
-        (field_definitions, nn_module_registrations, redefinitions)
+        (
+            field_definitions,
+            nn_module_registrations,
+            redefinitions,
+            captured_writes,
+        )
     }
 
     /// Return a pair Some((method_name, class_key)) if we are currently in a method
@@ -7490,6 +7542,97 @@ impl<'a> BindingsBuilder<'a> {
         match idx {
             FlowIdx::Key(idx) => idx,
             FlowIdx::LoopHead(head) => self.loop_head_phi(name, head),
+        }
+    }
+
+    /// Put the `global` and `nonlocal` writes of the class body that just ended, at `range`, in
+    /// the flow after the class statement, where the current scope reads the binding they write:
+    /// the module for `global`, or a function that binds the name for `nonlocal`, or a scope that
+    /// declares the name the same way. An enclosing class body that does not bind the name reads
+    /// it from the nearest enclosing function or module that has it, so it takes the writes into
+    /// its flow if that scope's binding is the one they write, and puts them in its enclosing flow
+    /// when it ends. A write that some path through the class body skips joins the value from
+    /// before the class.
+    #[cold]
+    pub(crate) fn define_class_captured_writes(
+        &mut self,
+        writes: Vec<ClassCapturedWrite>,
+        range: TextRange,
+    ) {
+        for write in writes {
+            // Whether a write through `write.kind` reaches the binding of the name that `scope`
+            // has, if `scope` is a function or the module, and has the name or is the module.
+            let reaches = |scope: &Scope| match &scope.kind {
+                ScopeKind::Module => Some(write.kind == MutableCaptureKind::Global),
+                ScopeKind::Function(_) | ScopeKind::Method(_) => {
+                    scope.stat.0.get(&write.name).map(|info| match &info.style {
+                        StaticStyle::MutableCapture(capture) => capture.kind == write.kind,
+                        _ => write.kind == MutableCaptureKind::Nonlocal,
+                    })
+                }
+                _ => None,
+            };
+            // For an enclosing class body that does not bind the name, the value of the name in
+            // the scope it reads the name from.
+            let read_from = {
+                let mut scopes = self.scopes.iter_rev();
+                let scope = scopes.next().expect("the scope the class statement is in");
+                let declared = scope.stat.0.get(&write.name).map(|info| match &info.style {
+                    StaticStyle::MutableCapture(capture) => Some(capture.kind),
+                    _ => None,
+                });
+                match (&scope.kind, declared) {
+                    (_, Some(Some(kind))) if kind == write.kind => None,
+                    (ScopeKind::Class(_), None) => {
+                        match scopes.find(|scope| reaches(scope).is_some()) {
+                            Some(target) if reaches(target) == Some(true) => Some(
+                                target
+                                    .flow_value(Hashed::new(&write.name))
+                                    .map(|value| value.idx),
+                            ),
+                            _ => continue,
+                        }
+                    }
+                    _ if reaches(scope) == Some(true) => None,
+                    _ => continue,
+                }
+            };
+            let mut possibly_unwritten = write.possibly_unwritten;
+            let mut previous = self.scopes.current_flow_idx(&write.name);
+            if let Some(read_value) = read_from {
+                // Until this body takes a write of the name, it reads the name's value in the
+                // scope that the write is to. Its flow has no value to join the write with at the
+                // end of a branch or loop it is in, so the write joins that value here.
+                let current = self.scopes.current();
+                if previous.is_none() && !(current.forks.is_empty() && current.loops.is_empty()) {
+                    possibly_unwritten = true;
+                    previous = read_value;
+                }
+                let ScopeKind::Class(class_scope) = &mut self.scopes.current_mut().kind else {
+                    unreachable!("only a class body reads the name from another scope");
+                };
+                class_scope
+                    .nested_captured_writes
+                    .insert(write.name.clone(), write.kind);
+            }
+            let (idx, style) = match (possibly_unwritten, previous) {
+                (false, _) => (write.idx, FlowStyle::Other),
+                (true, None) => (write.idx, FlowStyle::PossiblyUninitialized),
+                (true, Some(previous)) => {
+                    let previous = self.flow_idx_key(&write.name, previous);
+                    let branches = [previous, write.idx].map(|value_key| BranchInfo {
+                        value_key,
+                        reach: None,
+                    });
+                    let idx = self.insert_binding(
+                        Key::Phi(Box::new((write.name.clone(), range))),
+                        Binding::Phi(JoinStyle::SimpleMerge, Box::new(branches), None),
+                    );
+                    (idx, FlowStyle::Other)
+                }
+            };
+            self.scopes
+                .define_in_current_flow(Hashed::new(&write.name), idx, style);
         }
     }
 

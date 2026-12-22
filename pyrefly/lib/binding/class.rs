@@ -522,8 +522,11 @@ impl<'a> BindingsBuilder<'a> {
             ),
         );
         self.finish_classmethod_receivers();
-        let (mut field_definitions, nn_module_registrations, redefinitions) =
+        let (mut field_definitions, nn_module_registrations, redefinitions, captured_writes) =
             self.scopes.finish_class_and_get_field_definitions();
+        if !captured_writes.is_empty() {
+            self.define_class_captured_writes(captured_writes, x.range);
+        }
         for name in helper_initialized_attributes {
             if let Some((
                 ClassFieldDefinition::DeclaredByAnnotation {

@@ -74,6 +74,40 @@ References:
 }
 
 #[test]
+fn nonlocal_write_in_class_body_test() {
+    let code = r#"
+def f():
+    x = 1
+    class C:
+        nonlocal x
+        x = 2
+    print(x)
+#         ^
+"#;
+    let report = get_batched_lsp_operations_report(&[("main", code)], |state, handle, position| {
+        get_test_report(state, handle, position, true)
+    });
+    assert_eq!(
+        r#"
+# main.py
+7 |     print(x)
+              ^
+References:
+3 |     x = 1
+        ^
+5 |         nonlocal x
+                     ^
+6 |         x = 2
+            ^
+7 |     print(x)
+              ^
+"#
+        .trim(),
+        report.trim(),
+    );
+}
+
+#[test]
 fn basic_variables_test() {
     let code = r#"
 foo = 3

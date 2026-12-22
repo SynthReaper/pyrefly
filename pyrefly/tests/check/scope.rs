@@ -2939,6 +2939,204 @@ def f():
 "#,
 );
 
+// A class body runs at the class statement, so its `global` and `nonlocal` writes are writes
+// in the enclosing flow at that point.
+testcase!(
+    test_nonlocal_write_in_class_body,
+    r#"
+from typing import Literal, assert_type
+def f():
+    x = 1
+    class C:
+        nonlocal x
+        x = 2
+    assert_type(x, Literal[2])
+"#,
+);
+
+testcase!(
+    test_global_write_in_class_body,
+    r#"
+from typing import Literal, assert_type
+x = 1
+class C:
+    global x
+    x = 2
+assert_type(x, Literal[2])
+"#,
+);
+
+testcase!(
+    test_conditional_nonlocal_write_in_class_body,
+    r#"
+from typing import Literal, assert_type
+def f(b: bool):
+    x = 1
+    class C:
+        nonlocal x
+        if b:
+            x = 2
+    assert_type(x, Literal[1, 2])
+"#,
+);
+
+testcase!(
+    test_nonlocal_write_in_nested_class_body,
+    r#"
+from typing import Literal, assert_type
+def f():
+    x = 1
+    class C:
+        class D:
+            nonlocal x
+            x = 2
+    assert_type(x, Literal[2])
+"#,
+);
+
+testcase!(
+    test_nonlocal_write_in_conditional_nested_class_body,
+    r#"
+from typing import Literal, assert_type
+def f(b: bool):
+    x = 1
+    class C:
+        if b:
+            class D:
+                nonlocal x
+                x = 2
+        assert_type(x, Literal[1, 2])
+    assert_type(x, Literal[1, 2])
+"#,
+);
+
+testcase!(
+    test_global_write_in_class_body_in_function_declaring_global,
+    r#"
+from typing import Literal, assert_type
+x = 1
+def f():
+    global x
+    class C:
+        global x
+        x = 2
+    assert_type(x, Literal[2])
+"#,
+);
+
+testcase!(
+    test_nonlocal_write_in_class_body_in_function_declaring_nonlocal,
+    r#"
+from typing import Literal, assert_type
+def f():
+    x = 1
+    def g():
+        nonlocal x
+        class C:
+            nonlocal x
+            x = 2
+        assert_type(x, Literal[2])
+"#,
+);
+
+// The enclosing class body reads `f`'s `x`, which the write through `global` does not change.
+testcase!(
+    test_global_write_in_nested_class_body_past_function_binding_name,
+    r#"
+from typing import Literal, assert_type
+def f():
+    x = 1
+    class C:
+        class D:
+            global x
+            x = 2
+        assert_type(x, Literal[1])
+    assert_type(x, Literal[1])
+"#,
+);
+
+testcase!(
+    test_conditional_nonlocal_write_in_nested_class_body,
+    r#"
+from typing import Literal, assert_type
+def f(b: bool):
+    x = 1
+    class C:
+        class D:
+            nonlocal x
+            if b:
+                x = 2
+        assert_type(x, Literal[1, 2])
+    assert_type(x, Literal[1, 2])
+"#,
+);
+
+// `g` reads `f`'s `x`, which the class body writes through `nonlocal`.
+testcase!(
+    bug = "The read after the class misses the `nonlocal` write past a function not binding it",
+    test_nonlocal_write_past_function_not_binding_name,
+    r#"
+from typing import Literal, assert_type
+def f():
+    x = 1
+    def g():
+        class C:
+            nonlocal x
+            x = 2
+        assert_type(x, Literal[1])
+"#,
+);
+
+// A class body in a function runs when the function runs, so, like a write through `global` in
+// the function's own body, the write is not in the module's flow, and the function reads the
+// name from it.
+testcase!(
+    bug = "The read after the class misses the `global` write in its body",
+    test_global_write_in_class_body_in_function,
+    r#"
+from typing import assert_type
+x = 1
+def f():
+    class C:
+        global x
+        x = 2
+    assert_type(x, int)
+"#,
+);
+
+// `nonlocal` skips class scopes, so the write is to `f`'s `x`, past the `x` that `C` binds.
+testcase!(
+    bug = "The read after the class misses the `nonlocal` write past a class binding the name",
+    test_nonlocal_write_past_class_that_binds_name,
+    r#"
+from typing import Literal, assert_type
+def f():
+    x = 1
+    class C:
+        x = "a"
+        class D:
+            nonlocal x
+            x = 2
+    assert_type(x, Literal[1])
+"#,
+);
+
+// A function's body runs when it is called, so a write through `nonlocal` in a method does not
+// change the enclosing flow at the class statement.
+testcase!(
+    test_nonlocal_write_in_method_is_not_in_enclosing_flow,
+    r#"
+from typing import Literal, assert_type
+def f():
+    x = 1
+    class C:
+        def g(self):
+            nonlocal x
+            x = 2
+    assert_type(x, Literal[1])
+"#,
+);
+
 testcase!(
     test_circular_ref_is_illegal,
     r#"

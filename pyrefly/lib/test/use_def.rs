@@ -131,6 +131,23 @@ def f():
 }
 
 #[test]
+fn test_nonlocal_write_in_class_body() {
+    assert_use_def(
+        r#"
+def f():
+    x = 1
+    class C:
+        nonlocal x
+        x = 2
+    print(x)
+"#,
+        r#"
+7:11 x: 6:9
+"#,
+    );
+}
+
+#[test]
 fn test_if_elif_else() {
     assert_use_def(
         r#"
