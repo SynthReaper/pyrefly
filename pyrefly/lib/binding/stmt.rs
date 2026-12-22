@@ -2792,7 +2792,6 @@ impl<'a> BindingsBuilder<'a> {
                 if has_handlers {
                     self.scopes.exit_try_body();
                 }
-                self.stmts(x.orelse, parent);
                 self.finish_branch();
                 // The `except` clauses see the states where the body may raise.
                 let handler_start = x.handlers.first().and_then(|first| {
@@ -2889,6 +2888,14 @@ impl<'a> BindingsBuilder<'a> {
                     }
 
                     self.finish_branch();
+                }
+                // The `else` clause continues the body. It is bound after the `except` clauses,
+                // in source order, so that the class and function bodies are recorded in source
+                // order, and its branch stays first in the join after the statement.
+                if !x.orelse.is_empty() {
+                    self.resume_first_branch();
+                    self.stmts(x.orelse, parent);
+                    self.finish_resumed_branch();
                 }
                 // The `finally` body also sees the states where the body, the `else` clause or an
                 // `except` clause may raise.

@@ -10211,6 +10211,35 @@ impl<'a> BindingsBuilder<'a> {
         scope.flow.facts.last_stmt_expr = None;
     }
 
+    /// Start a branch where the first branch finished in the current fork ended, taking that
+    /// branch out of the fork. A `try` statement's `else` clause continues its body, but is bound
+    /// after its `except` clauses, which come first in the source.
+    pub(crate) fn resume_first_branch(&mut self) {
+        let scope = self.scopes.current_mut();
+        let fork = scope.forks.last_mut().unwrap();
+        assert!(
+            !fork.clauses && !fork.branch_started,
+            "a branch resumes only between the branches of a fork that is not an `if` statement"
+        );
+        fork.branch_started = true;
+        let Delta { entries, facts } = fork.branches.remove(0);
+        for (id, info) in entries {
+            scope.flow.write(id, info);
+        }
+        scope.flow.facts = facts;
+    }
+
+    /// Finish the branch started by `resume_first_branch`, putting it back first among the
+    /// fork's branches, so the join after the fork sees the branches in the same order.
+    pub(crate) fn finish_resumed_branch(&mut self) {
+        self.finish_branch();
+        let branches = &mut self.scopes.current_mut().forks.last_mut().unwrap().branches;
+        let resumed = branches
+            .pop()
+            .expect("the resumed branch was just finished");
+        branches.insert(0, resumed);
+    }
+
     /// Abandon a branch we began without including it in the merge. Used for a few cases
     /// where we need to analyze a test, but we then determine statically that the branch
     /// is unreachable in a way that should not be analyzed (e.g. python version and platform

@@ -1193,6 +1193,132 @@ def outer():
 "#,
 );
 
+// The binder binds the `else` clause of a `try` before its handlers, but looks up the class and
+// function bodies around a position by their place in the source.
+testcase!(
+    test_bodies_in_try_clauses,
+    r#"
+try:
+    x = int("1")
+except ImportError:
+    def baz() -> None: pass
+else:
+    def qux() -> None: pass
+"#,
+);
+
+testcase!(
+    test_self_and_type_parameters_in_try_clauses,
+    r#"
+from typing import Self, TypeVar, assert_type
+T = TypeVar("T")
+def outer() -> None:
+    try:
+        class A:
+            def f(self) -> Self:
+                return self
+        def fa(v: T) -> T:
+            def inner() -> T:
+                return v
+            return inner()
+    except ImportError:
+        class B:
+            def f(self) -> Self:
+                return self
+            class BB:
+                def f(self) -> Self:
+                    return self
+        def fb(v: T) -> T:
+            def inner() -> T:
+                return v
+            return inner()
+    else:
+        class C:
+            def f(self) -> Self:
+                return self
+            class CC:
+                def f(self) -> Self:
+                    return self
+        def fc(v: T) -> T:
+            def inner() -> T:
+                return v
+            return inner()
+        assert_type(C().f(), C)
+        assert_type(C.CC().f(), C.CC)
+        assert_type(fc(1), int)
+    finally:
+        class D:
+            def f(self) -> Self:
+                return self
+        def fd(v: T) -> T:
+            def inner() -> T:
+                return v
+            return inner()
+"#,
+);
+
+// The `else` clause continues the body, so its branch comes first in the join after the
+// statement, before the `except` clauses' branches.
+testcase!(
+    test_try_else_branch_order_in_join,
+    r#"
+from typing import reveal_type
+def risky() -> None: ...
+def f() -> None:
+    try:
+        risky()
+    except ValueError:
+        x = 1
+    else:
+        x = "a"
+    reveal_type(x)  # E: revealed type: Literal['a', 1]
+"#,
+);
+
+// The `except` clauses of a `try` do not catch what its `else` clause raises, but an enclosing
+// `try` does, and its own `finally` body sees it.
+testcase!(
+    test_raise_in_try_else,
+    r#"
+from typing import assert_type, Literal
+def risky() -> None: ...
+def f() -> None:
+    x = 0
+    try:
+        try:
+            risky()
+        except ValueError:
+            x = 1
+        else:
+            x = 2
+            risky()
+            x = 3
+        finally:
+            assert_type(x, Literal[0, 1, 2, 3])
+    except ValueError:
+        assert_type(x, Literal[0, 1, 2, 3])
+"#,
+);
+
+// A read in an `except` clause comes before a read in the `else` clause in the source, and is
+// the first use of the list.
+testcase!(
+    test_first_use_in_try_handler_before_else,
+    r#"
+from typing import assert_type
+def risky() -> None: ...
+def f() -> None:
+    x = []
+    try:
+        risky()
+    except ValueError:
+        x.append(1)
+    else:
+        x.append("a")  # E: Argument `Literal['a']` is not assignable to parameter `object` with type `int`
+    assert_type(x, list[int])
+"#,
+);
+
 testcase!(
     test_nonlocal_finds_global,
     r#"
