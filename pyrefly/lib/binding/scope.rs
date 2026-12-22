@@ -1786,15 +1786,14 @@ struct ImportUsage {
     module: Option<(ModuleImport, Idx<Key>)>,
 }
 
-/// The module that an `import` statement binds a name to, whether it binds it with `as`, and the
-/// innermost suite of an `if` on the environment that it is in (see
-/// `BindingsBuilder::environment_suite`). Two imports of a module are the same import when all
-/// three are the same: an import in a `TYPE_CHECKING` suite does not replace one outside it at
-/// runtime, though the binder takes the suite as running.
+/// The module that an `import` statement imports, and the innermost suite of an `if` on the
+/// environment that it is in (see `BindingsBuilder::environment_suite`). Two imports of a module
+/// are the same import when both are the same, whether or not either binds its name with `as`: an
+/// import in a `TYPE_CHECKING` suite does not replace one outside it at runtime, though the binder
+/// takes the suite as running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ModuleImport {
     pub(crate) module: ModuleName,
-    pub(crate) alias: bool,
     pub(crate) environment_suite: Option<TextRange>,
 }
 

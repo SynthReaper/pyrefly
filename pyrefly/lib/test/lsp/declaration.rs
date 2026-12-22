@@ -278,9 +278,20 @@ foo
         &[("main", code), ("foo", "x = 1\n")],
         get_declaration_report,
     );
-    assert!(
-        report.contains("Declaration Result:\n3 | import foo\n"),
-        "{report}"
+    assert_eq!(
+        r#"
+# main.py
+4 | foo
+      ^
+Declaration Result:
+3 | import foo
+           ^^^
+
+
+# foo.py
+"#
+        .trim(),
+        report.trim(),
     );
 }
 
@@ -300,8 +311,19 @@ foo
         &[("main", code), ("foo", "x = 1\n")],
         get_declaration_report,
     );
-    assert!(
-        report.contains("Declaration Result:\n3 | import foo\n"),
-        "{report}"
+    assert_eq!(
+        r#"
+# main.py
+6 | foo
+      ^
+Declaration Result:
+3 | import foo
+           ^^^
+
+
+# foo.py
+"#
+        .trim(),
+        report.trim(),
     );
 }

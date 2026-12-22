@@ -3006,7 +3006,6 @@ impl<'a> BindingsBuilder<'a> {
                                 &asname,
                                 ModuleImport {
                                     module: m,
-                                    alias: true,
                                     environment_suite: self.environment_suite,
                                 },
                                 key,
@@ -3059,7 +3058,6 @@ impl<'a> BindingsBuilder<'a> {
                                 },
                                 ModuleImport {
                                     module: m,
-                                    alias: false,
                                     environment_suite: self.environment_suite,
                                 },
                                 key,

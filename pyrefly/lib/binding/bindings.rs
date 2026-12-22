@@ -2051,9 +2051,6 @@ impl<'a> BindingsBuilder<'a> {
             .push((range, yield_keys, yield_from_keys));
     }
 
-    /// Marks as used the imports whose submodules a used import of their module under another name
-    /// has: after `import a.b` and `import a as c`, a use of `c` uses `import a.b` too, which `c.b`
-    /// needs.
     /// Where `link`, the link of an import of `module` to the value of the name before it, leads
     /// past the imports of the same module in the same suite of an `if` on the environment (see
     /// `environment_suite`). Such an import adds nothing to the module that the later one binds the
@@ -2077,6 +2074,9 @@ impl<'a> BindingsBuilder<'a> {
         link
     }
 
+    /// Marks as used the imports whose submodules a used import of their module under another name
+    /// has: after `import a.b` and `import a as c`, a use of `c` uses `import a.b` too, which `c.b`
+    /// needs.
     fn mark_submodule_imports_used(&mut self) {
         let mut submodules = Vec::new();
         for range in self.scopes.used_module_imports() {

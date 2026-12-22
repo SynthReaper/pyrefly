@@ -722,6 +722,14 @@ fn test_import_of_the_same_module_again_is_unused() {
             "import os.path\nimport os.path\nimport os as o\no.path\n",
             "1:8",
         ),
+        // `import os as os` is an explicit re-export, which is never unused.
+        ("import os as os\nimport os as os\nos.getcwd()\n", ""),
+        // The import of the module under its own name replaces the plain one, before anything
+        // reads it.
+        ("import os\nimport os as os\nos\n", "1:8"),
+        // An import of the package after one of its submodule does not replace it, so the read of
+        // the submodule keeps it used.
+        ("import os.path\nimport os as os\nos.path.join\n", ""),
     ] {
         assert_eq!(unused_import_positions(code), expected, "{code}");
     }
