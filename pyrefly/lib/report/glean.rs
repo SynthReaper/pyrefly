@@ -441,6 +441,64 @@ fn ownership_test() {
 }
 
 #[test]
+fn targets_are_written_in_the_order_of_their_first_reference() {
+    use crate::state::require::Require;
+    use crate::test::util::mk_multi_file_state_assert_no_errors;
+
+    let names = ["h", "g", "f", "e", "d", "c", "b", "a"];
+    let mut source = String::new();
+    for name in names.iter().rev() {
+        source.push_str(&format!("def {name}(): pass\n"));
+    }
+    for name in names {
+        source.push_str(&format!("{name}()\n"));
+    }
+    let (handles, state) =
+        mk_multi_file_state_assert_no_errors(&[("simple", &source)], Require::Everything);
+    let report = glean(
+        &state.transaction(),
+        handles.get("simple").unwrap(),
+        false,
+        &GleanNaming::default(),
+    );
+    let facts: serde_json::Value = serde_json::from_str(&report).unwrap();
+    let keys_of = |predicate: &str| -> Vec<serde_json::Value> {
+        facts
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| {
+                entry["predicate"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with(predicate))
+            })
+            .unwrap()["facts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|fact| fact["key"].clone())
+            .collect()
+    };
+    let expected = names.map(|name| format!("simple.{name}"));
+    let by_target = keys_of("python.XRefsViaNameByTarget.")
+        .into_iter()
+        .map(|key| key["target"]["key"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(by_target, expected);
+    let target_uses = keys_of("python.TargetUses.")
+        .into_iter()
+        .map(|key| key.to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(target_uses.len(), names.len());
+    for (uses, name) in target_uses.iter().zip(&expected) {
+        assert!(
+            uses.contains(&format!("\"{name}\"")),
+            "{name} should come next: {uses}"
+        );
+    }
+}
+
+#[test]
 fn attribute_writes_and_deletions_have_references() {
     use crate::state::require::Require;
     use crate::test::util::mk_multi_file_state_assert_no_errors;

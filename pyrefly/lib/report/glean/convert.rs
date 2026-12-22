@@ -66,6 +66,7 @@ use ruff_python_ast::visitor::source_order::walk_stmt;
 use ruff_text_size::Ranged;
 use ruff_text_size::TextRange;
 use ruff_text_size::TextSize;
+use starlark_map::small_map::SmallMap;
 use starlark_map::small_set::SmallSet;
 use thin_vec::ThinVec;
 use vec1::Vec1;
@@ -486,10 +487,13 @@ struct Facts {
     callee_to_callers: Vec<python::CalleeToCaller>,
     containing_top_level_declarations: Vec<python::ContainingTopLevelDeclaration>,
     xrefs_via_name: Vec<python::XRefViaName>,
-    xrefs_via_name_by_target: HashMap<python::Name, Vec<src::ByteSpan>>,
+    /// The spans of this file's references to each target name, in the order of the first
+    /// reference to each, so that every run writes the facts in the same order.
+    xrefs_via_name_by_target: SmallMap<python::Name, Vec<src::ByteSpan>>,
     /// The spans of this file's references to each target, keyed by the target's
-    /// qualified name and, if it has one, the source file that declares it.
-    target_uses: HashMap<python::Target, Vec<src::ByteSpan>>,
+    /// qualified name and, if it has one, the source file that declares it, in the order of the
+    /// first reference to each.
+    target_uses: SmallMap<python::Target, Vec<src::ByteSpan>>,
     xrefs: Vec<python_xrefs::XRef>,
     declaration_docstrings: Vec<python::DeclarationDocstring>,
     name_to_sname: Vec<python::NameToSName>,
@@ -553,8 +557,8 @@ impl Facts {
             containing_top_level_declarations: vec![],
             xrefs_via_name: vec![],
             xrefs: vec![],
-            xrefs_via_name_by_target: HashMap::new(),
-            target_uses: HashMap::new(),
+            xrefs_via_name_by_target: SmallMap::new(),
+            target_uses: SmallMap::new(),
             declaration_docstrings: vec![],
             name_to_sname: vec![],
         }
