@@ -14,6 +14,8 @@ use dupe::Dupe;
 use itertools::Itertools;
 use pretty_assertions::assert_eq;
 use pyrefly_build::handle::Handle;
+use pyrefly_config::base::Preset;
+use pyrefly_config::base::UntypedDefBehavior;
 use pyrefly_python::module::TextRangeWithModule;
 use pyrefly_python::module_name::ModuleName;
 use pyrefly_python::module_path::ModulePath;
@@ -317,10 +319,15 @@ fn test_references_through_each_module_name_of_a_file() {
 /// does, and groups the occurrences by the edits that they make. Each file is a path relative to
 /// the import root and its code. As in the editor, the file of the occurrence is checked and the
 /// other files are only indexed. An occurrence is marked if prepare rename does not offer its
-/// range, and a group shows each line that its rename changes.
+/// range, and a group shows each line that its rename changes, or why rename refuses it.
 fn rename_from_each_occurrence(files: &[(&str, &str)], name: &str) -> String {
+    rename_from_each_occurrence_in(TestEnv::new(), files, name)
+}
+
+/// Like `rename_from_each_occurrence`, with the configuration of `env`.
+fn rename_from_each_occurrence_in(env: TestEnv, files: &[(&str, &str)], name: &str) -> String {
     let root = TempDir::new().unwrap();
-    let mut env = TestEnv::new()
+    let mut env = env
         .with_site_package_paths(vec![root.path().join("site-packages")])
         .with_default_require_level(Require::Indexing)
         .with_run_require(Require::Indexing);
@@ -344,13 +351,11 @@ fn rename_from_each_occurrence(files: &[(&str, &str)], name: &str) -> String {
     }
     let (state, _) = env.to_state();
     let relative_path = |path: &Path| {
-        Some(
-            path.strip_prefix(root.path())
-                .ok()?
-                .components()
-                .map(|component| component.as_os_str().to_str().unwrap())
-                .join("/"),
-        )
+        path.strip_prefix(root.path())
+            .expect("a rename edits only files under the import root")
+            .components()
+            .map(|component| component.as_os_str().to_str().unwrap())
+            .join("/")
     };
     let is_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
@@ -369,27 +374,28 @@ fn rename_from_each_occurrence(files: &[(&str, &str)], name: &str) -> String {
                 TextSize::try_from(position).unwrap(),
                 TextSize::try_from(name.len()).unwrap(),
             );
-            let occurrence = match transaction.prepare_rename(handle, range.start()) {
-                Ok(renamed) if renamed == range => format!("{file}:{line}:{column}"),
-                Ok(_) | Err(RenameRefusal::NotRenamable) => {
-                    format!("{file}:{line}:{column} (prepare rename refused)")
-                }
-                Err(refusal) => {
-                    format!("{file}:{line}:{column} (prepare rename refused: {refusal})")
+            let mut occurrence = format!("{file}:{line}:{column}");
+            let prepared = transaction.prepare_rename(handle, range.start());
+            let import_behavior = match prepared {
+                Ok((prepared, import_behavior)) if prepared == range => import_behavior,
+                _ => {
+                    occurrence.push_str(" (prepare rename refused)");
+                    ImportBehavior::StopAtRenamedImports
                 }
             };
             let definitions = transaction.find_definition(
                 handle,
                 range.start(),
                 FindPreference {
-                    import_behavior: ImportBehavior::StopAtRenamedImports,
+                    import_behavior,
                     resolve_call_dunders: false,
                     ..Default::default()
                 },
             );
-            let edits = match definitions {
-                Err(_) => "No definition\n".to_owned(),
-                Ok(definitions) => {
+            let edits = match (definitions, prepared) {
+                (Err(_), Ok(_) | Err(RenameRefusal::NotRenamable)) => "No definition\n".to_owned(),
+                (_, Err(refusal)) => format!("{refusal}\n"),
+                (Ok(definitions), Ok(_)) => {
                     let definition = definitions.first();
                     transaction
                         .find_global_references_from_definition(
@@ -399,19 +405,24 @@ fn rename_from_each_occurrence(files: &[(&str, &str)], name: &str) -> String {
                                 definition.module.clone(),
                                 definition.definition_range,
                             ),
-                            ReferenceOptions::textual_only(true),
+                            ReferenceOptions {
+                                alias_imports: true,
+                                ..ReferenceOptions::textual_only(true)
+                            },
                         )
                         .unwrap()
                         .into_iter()
                         .map(|(module, ranges)| {
-                            // A file outside the project, such as a bundled stub, is shown by its
-                            // module name, without its edits.
-                            let Some(path) = relative_path(module.path().as_path()) else {
-                                return format!("{} (outside the project)\n", module.name());
-                            };
+                            let path = relative_path(module.path().as_path());
                             let mut code = module.contents().as_str().to_owned();
                             for range in ranges.into_iter().rev() {
-                                code.replace_range(Range::<usize>::from(range), "renamed");
+                                // An empty range is the place for an alias in an import.
+                                let text = if range.is_empty() {
+                                    " as renamed"
+                                } else {
+                                    "renamed"
+                                };
+                                code.replace_range(Range::<usize>::from(range), text);
                             }
                             code.lines()
                                 .zip(module.contents().lines())
@@ -850,10 +861,7 @@ fn test_rename_paired_symbol_with_third_party_source() {
             "item"
         ),
         r#"From site-packages/lib.py:1:5 (prepare rename refused):
-consumer.py:1: from lib import renamed
-consumer.py:2: renamed()
-lib.pyi:1: def renamed() -> int: ...
-site-packages/lib.py:1: def renamed():
+Third-party symbols cannot be renamed
 
 From lib.pyi:1:5, consumer.py:1:17, consumer.py:2:1:
 consumer.py:1: from lib import renamed
@@ -1110,7 +1118,7 @@ fn test_prepare_rename_identifier_without_answers() {
         let range = TextRange::at(TextSize::try_from(start).unwrap(), TextSize::of("value"));
         assert_eq!(
             transaction.prepare_rename(&handle, range.start()),
-            Ok(range),
+            Ok((range, ImportBehavior::StopAtRenamedImports)),
         );
     }
 }
@@ -1127,7 +1135,7 @@ fn test_prepare_rename_ordinary_alias_of_bundled_symbol() {
         let range = TextRange::at(TextSize::try_from(start).unwrap(), TextSize::of("alias"));
         assert_eq!(
             state.transaction().prepare_rename(&handle, range.start()),
-            Ok(range),
+            Ok((range, ImportBehavior::StopAtRenamedImports)),
         );
         assert_eq!(
             rename_local_symbol(source, start),
@@ -1153,7 +1161,7 @@ class C:
     let report = get_batched_lsp_operations_report(&[("main", code)], |state, handle, position| {
         let transaction = state.transaction();
         match transaction.prepare_rename(handle, position) {
-            Ok(range) => {
+            Ok((range, _)) => {
                 let module = transaction.get_module_info(handle).unwrap();
                 format!(
                     "Rename range:\n{}",
@@ -1195,7 +1203,10 @@ fn test_prepare_rename_dunder_all_entries() {
         for (start, text) in source.match_indices(name).skip(1) {
             let range = TextRange::at(TextSize::try_from(start).unwrap(), TextSize::of(text));
             for position in [range.start(), range.end()] {
-                assert_eq!(transaction.prepare_rename(&handle, position), Ok(range));
+                assert_eq!(
+                    transaction.prepare_rename(&handle, position),
+                    Ok((range, ImportBehavior::StopAtRenamedImports))
+                );
             }
             assert_eq!(
                 rename_local_symbol(&source, start),
@@ -1211,7 +1222,6 @@ fn test_prepare_rename_dunder_all_rejects_invalid_targets() {
         ("foo = 1\n__all__ = [\"foo\"]\ntext = \"foo\"\n", "\"foo\""),
         ("__all__ = [\"missing\"]\n", "\"missing\""),
         ("foo = 1\n__all__ = [\"f\" \"oo\"]\n", "\"f\""),
-        ("from math import sin\n__all__ = [\"sin\"]\n", "\"sin\""),
     ] {
         let (state, handle) = TestEnv::one("main", source).to_state();
         let handle = handle("main");
@@ -1232,7 +1242,7 @@ fn test_prepare_rename_dunder_all_import_alias() {
     let range = TextRange::at(TextSize::try_from(position).unwrap(), TextSize::of("alias"));
     assert_eq!(
         state.transaction().prepare_rename(&handle, range.start()),
-        Ok(range),
+        Ok((range, ImportBehavior::StopAtRenamedImports)),
     );
     assert_eq!(
         rename_local_symbol(source, position),
@@ -1276,7 +1286,7 @@ fn test_prepare_rename_dunder_slots_entries() {
             for position in [range.start(), range.end()] {
                 assert_eq!(
                     state.transaction().prepare_rename(&handle, position),
-                    Ok(range)
+                    Ok((range, ImportBehavior::StopAtRenamedImports))
                 );
             }
             assert_eq!(
@@ -2501,7 +2511,10 @@ fn test_prepare_rename_setattr_literal() {
     let position = TextSize::try_from(source.find("\"x\"").unwrap() + 1).unwrap();
     let range = TextRange::at(position, TextSize::new(1));
     for position in [range.start(), range.end()] {
-        assert_eq!(transaction.prepare_rename(&handle, position), Ok(range));
+        assert_eq!(
+            transaction.prepare_rename(&handle, position),
+            Ok((range, ImportBehavior::StopAtRenamedImports))
+        );
     }
 }
 
@@ -2918,9 +2931,8 @@ mid.py:1: import lib as renamed
     );
 }
 
-/// In `from pkg import sub as s`, `sub` is the submodule and `s` is a new name.
-// Bug: from `sub`, rename inserts the new name at the start of `pkg/sub.py`, as it does from `sub`
-// in `from pkg import sub`. A module rename is a file rename, which rename does not do.
+/// In `from pkg import sub as s`, `sub` is the submodule, which rename refuses, and `s` is a new
+/// name.
 #[test]
 fn test_rename_renamed_submodule_import() {
     let files = [
@@ -2930,8 +2942,8 @@ fn test_rename_renamed_submodule_import() {
     ];
     assert_eq!(
         rename_from_each_occurrence(&files, "sub"),
-        r#"From main.py:1:17:
-pkg/sub.py:1: renameddef f(): pass
+        r#"From main.py:1:17 (prepare rename refused):
+Cannot rename `pkg.sub`: it is a module, so rename its file or directory instead
 "#,
     );
     assert_eq!(
@@ -2939,6 +2951,1377 @@ pkg/sub.py:1: renameddef f(): pass
         r#"From main.py:1:24, main.py:2:1:
 main.py:1: from pkg import sub as renamed
 main.py:2: renamed.f()
+"#,
+    );
+}
+
+/// The name `foo` in `import foo` is the module's, so rename refuses there. Every other occurrence of
+/// the variable renames all of it, and the import gets an alias.
+#[test]
+fn test_rename_imported_module_adds_alias() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("foo.py", "x = 1\nclass C: ...\n"),
+                (
+                    "main.py",
+                    "try:\n    import foo\nexcept ImportError:\n    foo = None\n__all__ = [\"foo\"]\ny: \"foo.C\" = foo.C()\ndef f():\n    global foo\n    foo = None\ndef g(foo):\n    return foo\ndel foo\n"
+                ),
+            ],
+            "foo"
+        ),
+        r#"From main.py:2:12 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+
+From main.py:4:5, main.py:5:13, main.py:6:5, main.py:6:14, main.py:8:12, main.py:9:5, main.py:12:5:
+main.py:2:     import foo as renamed
+main.py:4:     renamed = None
+main.py:5: __all__ = ["renamed"]
+main.py:6: y: "renamed.C" = renamed.C()
+main.py:8:     global renamed
+main.py:9:     renamed = None
+main.py:12: del renamed
+
+From main.py:10:7, main.py:11:12:
+main.py:10: def g(renamed):
+main.py:11:     return renamed
+"#,
+    );
+}
+
+/// The same for an import that binds a `global` name, and for a `nonlocal` name that an import binds.
+#[test]
+fn test_rename_module_imported_in_function() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("foo.py", "x = 1\nclass C: ...\n"),
+                (
+                    "main.py",
+                    "foo = None\ndef load():\n    global foo\n    import foo\ndef f():\n    import foo\n    def g():\n        nonlocal foo\n        foo = None\n    return foo\nfoo.x\n"
+                ),
+            ],
+            "foo"
+        ),
+        r#"From main.py:1:1, main.py:3:12, main.py:11:1:
+main.py:1: renamed = None
+main.py:3:     global renamed
+main.py:4:     import foo as renamed
+main.py:11: renamed.x
+
+From main.py:4:12 (prepare rename refused), main.py:6:12 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+
+From main.py:8:18, main.py:9:9, main.py:10:12:
+main.py:6:     import foo as renamed
+main.py:8:         nonlocal renamed
+main.py:9:         renamed = None
+main.py:10:     return renamed
+"#,
+    );
+}
+
+/// The same for a submodule that `from pkg import sub` imports.
+#[test]
+fn test_rename_imported_submodule_adds_alias() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("pkg/__init__.py", ""),
+                ("pkg/sub.py", "x = 1\n"),
+                ("pkg/other.py", "from . import sub\nsub.x\n"),
+                ("main.py", "from pkg import sub\nsub.x\n"),
+            ],
+            "sub"
+        ),
+        r#"From pkg/other.py:1:15 (prepare rename refused), main.py:1:17 (prepare rename refused):
+Cannot rename `sub`: the import would no longer find it, so rename a use of `sub` to give it an alias in this file
+
+From pkg/other.py:2:1:
+pkg/other.py:1: from . import sub as renamed
+pkg/other.py:2: renamed.x
+
+From main.py:2:1:
+main.py:1: from pkg import sub as renamed
+main.py:2: renamed.x
+"#,
+    );
+}
+
+/// The module itself does not change, so it can be outside the project, or missing.
+#[test]
+fn test_rename_module_outside_project_adds_alias() {
+    assert_eq!(
+        rename_from_each_occurrence(&[("main.py", "import os, sys\nos.getcwd()\n"),], "os"),
+        r#"From main.py:1:8 (prepare rename refused):
+Cannot rename `os`: the import would no longer find it, so rename a use of `os` to give it an alias in this file
+
+From main.py:2:1:
+main.py:1: import os as renamed, sys
+main.py:2: renamed.getcwd()
+"#,
+    );
+    assert_eq!(
+        rename_from_each_occurrence(&[("main.py", "import missing\nmissing.x\n"),], "missing"),
+        r#"From main.py:1:8 (prepare rename refused):
+Cannot rename `missing`: the import would no longer find it, so rename a use of `missing` to give it an alias in this file
+
+From main.py:2:1:
+main.py:1: import missing as renamed
+main.py:2: renamed.x
+"#,
+    );
+}
+
+/// Each import that binds the variable gets an alias, or a new one, whatever it imports.
+#[test]
+fn test_rename_variable_with_several_imports() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("foo.py", "x = 1\nclass C: ...\n"),
+                ("fast_foo.py", "x = 1\n"),
+                ("site-packages/lib.py", "foo = 1\n"),
+                (
+                    "main.py",
+                    "try:\n    import fast_foo as foo\nexcept ImportError:\n    import foo\nif not foo.x:\n    from lib import foo\nfoo\n"
+                ),
+            ],
+            "foo"
+        ),
+        r#"From site-packages/lib.py:1:1 (prepare rename refused):
+Third-party symbols cannot be renamed
+
+From main.py:2:24, main.py:5:8, main.py:7:1:
+main.py:2:     import fast_foo as renamed
+main.py:4:     import foo as renamed
+main.py:5: if not renamed.x:
+main.py:6:     from lib import foo as renamed
+main.py:7: renamed
+
+From main.py:4:12 (prepare rename refused), main.py:6:21 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+"#,
+    );
+}
+
+/// The name after `as` is the variable's, which rename replaces, except where it re-exports the module
+/// from a stub.
+#[test]
+fn test_rename_module_with_the_same_alias() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("foo.py", "x = 1\nclass C: ...\n"),
+                ("main.py", "import foo as foo\nfoo.x\n"),
+                ("stub.pyi", "import foo as foo\ny: foo.C\n"),
+            ],
+            "foo"
+        ),
+        r#"From main.py:1:8 (prepare rename refused), stub.pyi:1:8 (prepare rename refused):
+Cannot rename `foo`: it is a module, so rename its file or directory instead
+
+From main.py:1:15, main.py:2:1:
+main.py:1: import foo as renamed
+main.py:2: renamed.x
+
+From stub.pyi:1:15 (prepare rename refused), stub.pyi:2:4 (prepare rename refused):
+Cannot rename `foo`: other files find that name in a stub
+"#,
+    );
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("pkg/__init__.py", ""),
+                ("pkg/sub.py", "class C: ...\n"),
+                ("main.py", "from pkg import sub as sub\nsub.C\n"),
+                ("stub.pyi", "from pkg import sub as sub\ny: sub.C\n"),
+            ],
+            "sub"
+        ),
+        r#"From main.py:1:17 (prepare rename refused), stub.pyi:1:17 (prepare rename refused):
+Cannot rename `pkg.sub`: it is a module, so rename its file or directory instead
+
+From main.py:1:24, main.py:2:1:
+main.py:1: from pkg import sub as renamed
+main.py:2: renamed.C
+
+From stub.pyi:1:24 (prepare rename refused), stub.pyi:2:4 (prepare rename refused):
+Cannot rename `sub`: other files find that name in a stub
+"#,
+    );
+}
+
+/// `import a.b` binds `a`, and `import a.b as c` would bind `c` to `a.b`, so rename refuses a variable
+/// that such an import binds. The function in `scopes.py` has a variable `a` of its own.
+#[test]
+fn test_rename_refuses_dotted_import() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("a/__init__.py", ""),
+                ("a/b.py", "x = 1\n"),
+                ("main.py", "import a\nimport a.b\na.b.x\n"),
+                (
+                    "load.py",
+                    "a = None\ndef load():\n    global a\n    import a.b\n"
+                ),
+                (
+                    "scopes.py",
+                    "import a\ndef f():\n    import a.b\n    a.b.x\na\n"
+                ),
+            ],
+            "a"
+        ),
+        r#"From main.py:1:8 (prepare rename refused), main.py:3:1 (prepare rename refused), load.py:1:1 (prepare rename refused), load.py:3:12 (prepare rename refused), scopes.py:4:5 (prepare rename refused):
+Cannot rename `a`: `import a.b` binds it, and an alias there would refer to `a.b` instead
+
+From main.py:2:8 (prepare rename refused), load.py:4:12 (prepare rename refused), scopes.py:3:12 (prepare rename refused):
+Cannot rename `a`: it is a module, so rename its file or directory instead
+
+From scopes.py:1:8 (prepare rename refused):
+Cannot rename `a`: the import would no longer find it, so rename a use of `a` to give it an alias in this file
+
+From scopes.py:5:1:
+scopes.py:1: import a as renamed
+scopes.py:5: renamed
+"#,
+    );
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("a/__init__.py", ""),
+                ("a/b.py", "x = 1\n"),
+                ("main.py", "import a.b\na.b.x\n"),
+                ("lib.py", "from a.b import x\n"),
+            ],
+            "b"
+        ),
+        r#"From main.py:1:10 (prepare rename refused), main.py:2:3 (prepare rename refused), lib.py:1:8 (prepare rename refused):
+Cannot rename `a.b`: it is a module, so rename its file or directory instead
+"#,
+    );
+}
+
+/// A star import has no place for an alias, so rename refuses a name that it binds to a module, also
+/// one in `__all__` that its module does not define, as `sub` in `pkg`.
+#[test]
+fn test_rename_refuses_star_import_of_module() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("foo.py", "x = 1\nclass C: ...\n"),
+                ("lib.py", "import foo\n"),
+                ("main.py", "from lib import *\nfoo.x\n"),
+                ("both.py", "import foo\nfrom lib import *\nfoo.x\n"),
+            ],
+            "foo"
+        ),
+        r#"From lib.py:1:8 (prepare rename refused), both.py:1:8 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+
+From main.py:2:1 (prepare rename refused), both.py:3:1 (prepare rename refused):
+Cannot rename `foo`: a star import binds it, which cannot give it an alias
+"#,
+    );
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("pkg/__init__.py", "__all__ = [\"sub\"]\n"),
+                ("pkg/sub.py", "x = 1\n"),
+                ("main.py", "from pkg import *\nsub.x\n"),
+            ],
+            "sub"
+        ),
+        r#"From pkg/__init__.py:1:13 (prepare rename refused):
+Third-party symbols cannot be renamed
+
+From main.py:2:1 (prepare rename refused):
+Cannot rename `sub`: a star import binds it, which cannot give it an alias
+"#,
+    );
+}
+
+/// An import in a class body also binds an attribute of the class. One in a method does not.
+#[test]
+fn test_rename_refuses_import_in_class_body() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("foo.py", "x = 1\nclass C: ...\n"),
+                (
+                    "main.py",
+                    "class A:\n    import foo\n    y = foo.x\n    def f(self):\n        import foo\n        return foo.x\nA.foo.x\n"
+                ),
+            ],
+            "foo"
+        ),
+        r#"From main.py:2:12 (prepare rename refused), main.py:3:9 (prepare rename refused), main.py:7:3 (prepare rename refused):
+Cannot rename `foo`: a class body imports it, so it is an attribute of the class
+
+From main.py:5:16 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+
+From main.py:6:16:
+main.py:5:         import foo as renamed
+main.py:6:         return renamed.x
+"#,
+    );
+}
+
+/// Other files find the name in the stub, if there is one, so rename refuses it in the source file.
+/// In the stub itself, a plain `import foo` does not export the name.
+// Bug: from `main.pyi`, rename changes `other.py` too, which still finds `foo` in `main.py` at run
+// time.
+#[test]
+fn test_rename_refuses_module_that_stub_exports() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("foo.py", "x = 1\nclass C: ...\n"),
+                ("lib.py", "import foo\nfoo.x\n"),
+                ("lib.pyi", "foo: object\n"),
+                ("main.py", "import foo\nfoo.x\n"),
+                ("main.pyi", "import foo\ny: foo.C\n"),
+                ("other.py", "from main import foo\nfoo\n"),
+            ],
+            "foo"
+        ),
+        r#"From lib.py:1:8 (prepare rename refused), lib.py:2:1 (prepare rename refused), main.py:1:8 (prepare rename refused), main.py:2:1 (prepare rename refused):
+Cannot rename `foo`: other files find that name in a stub
+
+From lib.pyi:1:1:
+lib.pyi:1: renamed: object
+
+From main.pyi:1:8 (prepare rename refused), other.py:1:18 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+
+From main.pyi:2:4:
+main.pyi:1: import foo as renamed
+main.pyi:2: y: renamed.C
+other.py:1: from main import renamed
+other.py:2: renamed
+
+From other.py:2:1:
+other.py:1: from main import foo as renamed
+other.py:2: renamed
+"#,
+    );
+}
+
+/// `foo` in `main` has two definitions, so other files import the variable and not the module. Rename
+/// makes the same edits from each of them, and gives the import in `main` an alias. Only the file of
+/// the occurrence is open.
+#[test]
+fn test_rename_imported_module_in_other_files() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("foo.py", "x = 1\nclass C: ...\n"),
+                (
+                    "main.py",
+                    "try:\n    import foo\nexcept ImportError:\n    foo = None\nfoo.x\n"
+                ),
+                ("other.py", "from main import foo\nfoo.x\n"),
+                ("third.py", "from other import foo\nfoo.x\n"),
+                ("attribute.py", "import main\nmain.foo.x\n"),
+                ("renamed.py", "from main import foo as f\nf.x\n"),
+                ("star.py", "from main import *\nfoo.x\n"),
+            ],
+            "foo"
+        ),
+        r#"From main.py:2:12 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+
+From main.py:4:5, main.py:5:1, other.py:1:18, other.py:2:1, third.py:1:19, third.py:2:1, attribute.py:2:6, renamed.py:1:18, star.py:2:1:
+attribute.py:2: main.renamed.x
+main.py:2:     import foo as renamed
+main.py:4:     renamed = None
+main.py:5: renamed.x
+other.py:1: from main import renamed
+other.py:2: renamed.x
+renamed.py:1: from main import renamed as f
+star.py:2: renamed.x
+third.py:1: from other import renamed
+third.py:2: renamed.x
+"#,
+    );
+}
+
+/// The import that binds `foo` in `main` can be in a function that declares it `global`. A method that
+/// has the name of a module that its file imports is not a variable of that file.
+#[test]
+fn test_rename_name_of_module_that_other_file_imports() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("foo.py", "x = 1\nclass C: ...\n"),
+                (
+                    "main.py",
+                    "foo = None\ndef load():\n    global foo\n    import foo\n"
+                ),
+                ("other.py", "import main\nmain.foo\n"),
+            ],
+            "foo"
+        ),
+        r#"From main.py:1:1, main.py:3:12, other.py:2:6:
+main.py:1: renamed = None
+main.py:3:     global renamed
+main.py:4:     import foo as renamed
+other.py:2: main.renamed
+
+From main.py:4:12 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+"#,
+    );
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("foo.py", "x = 1\nclass C: ...\n"),
+                (
+                    "main.py",
+                    "import foo\nclass A:\n    def foo(self): ...\ndef f():\n    import foo\n"
+                ),
+                ("other.py", "from main import A\nA().foo()\n"),
+            ],
+            "foo"
+        ),
+        r#"From main.py:1:8 (prepare rename refused), main.py:5:12 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+
+From main.py:3:9, other.py:2:5:
+main.py:3:     def renamed(self): ...
+other.py:2: A().renamed()
+"#,
+    );
+}
+
+/// A name that holds a module is an ordinary variable if an import gives it an alias, also the
+/// module's own name, or if an assignment binds it.
+#[test]
+fn test_rename_ordinary_variable_that_holds_module() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("pkg/__init__.py", ""),
+                ("pkg/foo.py", "x = 1\n"),
+                ("alias.py", "import pkg.foo as foo\n"),
+                (
+                    "main.py",
+                    "import alias\nfrom alias import foo\nfoo.x\nalias.foo.x\n"
+                ),
+            ],
+            "foo"
+        ),
+        r#"From alias.py:1:12 (prepare rename refused):
+Cannot rename `pkg.foo`: it is a module, so rename its file or directory instead
+
+From alias.py:1:19, main.py:2:19, main.py:3:1, main.py:4:7:
+alias.py:1: import pkg.foo as renamed
+main.py:2: from alias import renamed
+main.py:3: renamed.x
+main.py:4: alias.renamed.x
+"#,
+    );
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("pkg/__init__.py", ""),
+                ("pkg/foo.py", "x = 1\n"),
+                ("assigned.py", "import pkg.foo\nfoo = pkg.foo\n"),
+                (
+                    "main.py",
+                    "import assigned\nfrom assigned import foo\nfoo.x\nassigned.foo.x\n"
+                ),
+            ],
+            "foo"
+        ),
+        r#"From assigned.py:1:12 (prepare rename refused), assigned.py:2:11 (prepare rename refused):
+Cannot rename `pkg.foo`: it is a module, so rename its file or directory instead
+
+From assigned.py:2:1, main.py:2:22, main.py:3:1, main.py:4:10:
+assigned.py:2: renamed = pkg.foo
+main.py:2: from assigned import renamed
+main.py:3: renamed.x
+main.py:4: assigned.renamed.x
+"#,
+    );
+}
+
+/// An assignment in a function to a `global` name that an import binds is part of the variable that
+/// other files import.
+#[test]
+fn test_rename_from_global_assignment_changes_other_files() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("foo.py", "x = 1\n"),
+                (
+                    "main.py",
+                    "import foo\ndef reset():\n    global foo\n    foo = None\n"
+                ),
+                ("other.py", "from main import foo\nfoo\n"),
+            ],
+            "foo"
+        ),
+        r#"From main.py:1:8 (prepare rename refused), other.py:1:18 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+
+From main.py:3:12, main.py:4:5:
+main.py:1: import foo as renamed
+main.py:3:     global renamed
+main.py:4:     renamed = None
+other.py:1: from main import renamed
+other.py:2: renamed
+
+From other.py:2:1:
+other.py:1: from main import foo as renamed
+other.py:2: renamed
+"#,
+    );
+}
+
+/// `from pkg import foo` finds the module at the start of its file, where the first line can define
+/// a name `foo` too, as a function or by another import.
+#[test]
+fn test_rename_name_of_own_module_on_first_line() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("pkg/__init__.py", ""),
+                ("pkg/foo.py", "def foo(): ...\n"),
+                ("main.py", "from pkg import foo\nfoo.foo()\n"),
+            ],
+            "foo"
+        ),
+        r#"From pkg/foo.py:1:5, main.py:2:5:
+main.py:2: foo.renamed()
+pkg/foo.py:1: def renamed(): ...
+
+From main.py:1:17 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+
+From main.py:2:1:
+main.py:1: from pkg import foo as renamed
+main.py:2: renamed.foo()
+"#,
+    );
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("lib/__init__.py", ""),
+                ("lib/foo.py", "x = 1\n"),
+                ("pkg/__init__.py", ""),
+                ("pkg/foo.py", "from lib import foo\nfoo.x\n"),
+                ("main.py", "from pkg import foo\nfoo.foo\n"),
+            ],
+            "foo"
+        ),
+        r#"From pkg/foo.py:1:17 (prepare rename refused), main.py:1:17 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+
+From pkg/foo.py:2:1:
+main.py:2: foo.renamed
+pkg/foo.py:1: from lib import foo as renamed
+pkg/foo.py:2: renamed.x
+
+From main.py:2:1:
+main.py:1: from pkg import foo as renamed
+main.py:2: renamed.foo
+
+From main.py:2:5 (prepare rename refused):
+Cannot rename `lib.foo`: it is a module, so rename its file or directory instead
+"#,
+    );
+}
+
+/// An import in a function binds a local variable, so a global variable with the same name is not a
+/// module.
+#[test]
+fn test_rename_variable_that_a_function_imports_locally() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("foo.py", "x = 1\n"),
+                (
+                    "main.py",
+                    r#"foo = None
+def f():
+    import foo
+    foo.x
+def g():
+    return foo
+"#
+                ),
+                (
+                    "other.py",
+                    "from main import foo\nimport main\nfoo\nmain.foo\n"
+                ),
+            ],
+            "foo"
+        ),
+        r#"From main.py:1:1, main.py:6:12, other.py:1:18, other.py:3:1, other.py:4:6:
+main.py:1: renamed = None
+main.py:6:     return renamed
+other.py:1: from main import renamed
+other.py:3: renamed
+other.py:4: main.renamed
+
+From main.py:3:12 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+
+From main.py:4:5:
+main.py:3:     import foo as renamed
+main.py:4:     renamed.x
+"#,
+    );
+}
+
+/// An import after a `return` or a `raise`, or in a function that is not checked, binds its name. One
+/// in code that is ruled out does not, so rename leaves it alone, but can start at the name that it
+/// imports under an alias.
+#[test]
+fn test_rename_import_in_code_that_does_not_run_or_is_not_checked() {
+    let env = TestEnv::new_with_untyped_def_behavior(UntypedDefBehavior::SkipAndInferReturnAny);
+    assert_eq!(
+        rename_from_each_occurrence_in(
+            env,
+            &[
+                ("lib.py", "def foo() -> None: ...\n"),
+                (
+                    "main.py",
+                    r#"def f() -> None:
+    return
+    from lib import foo
+def g() -> None:
+    raise ValueError
+    from lib import foo
+def h():
+    from lib import foo
+    foo()
+if False:
+    from lib import foo as bar
+"#
+                ),
+            ],
+            "foo"
+        ),
+        r#"From lib.py:1:5, main.py:3:21, main.py:6:21, main.py:8:21, main.py:9:5, main.py:11:21:
+lib.py:1: def renamed() -> None: ...
+main.py:3:     from lib import renamed
+main.py:6:     from lib import renamed
+main.py:8:     from lib import renamed
+main.py:9:     renamed()
+"#,
+    );
+}
+
+/// An alias of a name from a missing module is a variable that other files can import. From another
+/// file, rename does not find the alias, so the import there gets an alias of its own.
+#[test]
+fn test_rename_alias_of_name_from_missing_module() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("main.py", "from missing import foo as bar\nbar\n"),
+                ("other.py", "from main import bar\nbar\n"),
+            ],
+            "bar"
+        ),
+        r#"From main.py:1:28, main.py:2:1:
+main.py:1: from missing import foo as renamed
+main.py:2: renamed
+other.py:1: from main import renamed
+other.py:2: renamed
+
+From other.py:1:18 (prepare rename refused):
+Cannot rename `bar`: the import would no longer find it, so rename a use of `bar` to give it an alias in this file
+
+From other.py:2:1:
+other.py:1: from main import bar as renamed
+other.py:2: renamed
+"#,
+    );
+}
+
+/// Another file imports a missing module by its name.
+#[test]
+fn test_rename_missing_module_from_other_file() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("main.py", "import foo\nfoo.x\n"),
+                ("other.py", "from main import foo\nfoo.x\n"),
+            ],
+            "foo"
+        ),
+        r#"From main.py:1:8 (prepare rename refused), other.py:1:18 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+
+From main.py:2:1:
+main.py:1: import foo as renamed
+main.py:2: renamed.x
+other.py:1: from main import renamed
+other.py:2: renamed.x
+
+From other.py:2:1:
+other.py:1: from main import foo as renamed
+other.py:2: renamed.x
+"#,
+    );
+}
+
+/// A function in another file imports the alias of a missing module. Rename does not find the alias
+/// from there, so the import gets an alias of its own.
+#[test]
+fn test_rename_alias_of_missing_module_from_other_file() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("main.py", "import missing.sub as foo\nfoo.x\n"),
+                (
+                    "other.py",
+                    "def f():\n    from main import foo\n    foo.x\n"
+                ),
+            ],
+            "foo"
+        ),
+        r#"From main.py:1:23, main.py:2:1:
+main.py:1: import missing.sub as renamed
+main.py:2: renamed.x
+other.py:2:     from main import renamed
+other.py:3:     renamed.x
+
+From other.py:2:22 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+
+From other.py:3:5:
+other.py:2:     from main import foo as renamed
+other.py:3:     renamed.x
+"#,
+    );
+}
+
+/// An annotated variable that an import binds, renamed from each file.
+#[test]
+fn test_rename_annotated_module_from_other_file() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("foo.py", "x = 1\n"),
+                (
+                    "main.py",
+                    "from types import ModuleType\nfoo: ModuleType | None\ntry:\n    import foo\nexcept ImportError:\n    foo = None\n"
+                ),
+                ("other.py", "from main import foo\nfoo\n"),
+            ],
+            "foo"
+        ),
+        r#"From main.py:2:1, main.py:6:5, other.py:1:18, other.py:2:1:
+main.py:2: renamed: ModuleType | None
+main.py:4:     import foo as renamed
+main.py:6:     renamed = None
+other.py:1: from main import renamed
+other.py:2: renamed
+
+From main.py:4:12 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+"#,
+    );
+}
+
+/// The definition of a name from a library is in a file that rename cannot change, so the import gets
+/// an alias. The same holds for a submodule of a library, and if the configuration replaces the
+/// library with `Any`, as the legacy preset does for one without types.
+#[test]
+fn test_rename_name_from_library_adds_alias() {
+    let files = [
+        ("site-packages/lib/__init__.py", "def foo(): ...\n"),
+        (
+            "main.py",
+            r#"from lib import foo
+from lib import foo as foo
+from lib import foo as bar
+foo()
+bar()
+def f():
+    global foo
+    foo()
+__all__ = ["foo"]
+"#,
+        ),
+        ("other.py", "from main import foo\nfoo()\n"),
+    ];
+    let submodule = [
+        ("site-packages/lib/__init__.py", ""),
+        ("site-packages/lib/sub.py", "x = 1\n"),
+        ("main.py", "from lib import sub\nsub.x\n"),
+        ("other.py", "from main import sub\nsub.x\n"),
+    ];
+    let environments: [fn() -> TestEnv; 3] = [
+        TestEnv::new,
+        || TestEnv::new().with_preset(Preset::Legacy),
+        || TestEnv::new().with_replace_imports_with_any(&["lib", "lib.*"]),
+    ];
+    for env in environments {
+        assert_eq!(
+            rename_from_each_occurrence_in(env(), &files, "foo"),
+            r#"From site-packages/lib/__init__.py:1:5 (prepare rename refused), main.py:2:17 (prepare rename refused), main.py:3:17 (prepare rename refused):
+Third-party symbols cannot be renamed
+
+From main.py:1:17 (prepare rename refused), other.py:1:18 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+
+From main.py:2:24, main.py:4:1, main.py:7:12, main.py:8:5, main.py:9:13:
+main.py:1: from lib import foo as renamed
+main.py:2: from lib import foo as renamed
+main.py:4: renamed()
+main.py:7:     global renamed
+main.py:8:     renamed()
+main.py:9: __all__ = ["renamed"]
+other.py:1: from main import renamed
+other.py:2: renamed()
+
+From other.py:2:1:
+other.py:1: from main import foo as renamed
+other.py:2: renamed()
+"#,
+        );
+        assert_eq!(
+            rename_from_each_occurrence_in(env(), &files, "bar"),
+            r#"From main.py:3:24, main.py:5:1:
+main.py:3: from lib import foo as renamed
+main.py:5: renamed()
+"#,
+        );
+        assert_eq!(
+            rename_from_each_occurrence_in(env(), &submodule, "sub"),
+            r#"From main.py:1:17 (prepare rename refused), other.py:1:18 (prepare rename refused):
+Cannot rename `sub`: the import would no longer find it, so rename a use of `sub` to give it an alias in this file
+
+From main.py:2:1:
+main.py:1: from lib import sub as renamed
+main.py:2: renamed.x
+other.py:1: from main import renamed
+other.py:2: renamed.x
+
+From other.py:2:1:
+other.py:1: from main import sub as renamed
+other.py:2: renamed.x
+"#,
+        );
+    }
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[("main.py", "from __future__ import annotations\n")],
+            "annotations"
+        ),
+        r#"From main.py:1:24 (prepare rename refused):
+Cannot rename `annotations`: the import would no longer find it, so rename a use of `annotations` to give it an alias in this file
+"#,
+    );
+}
+
+/// An import of a name that is not found gets an alias too, next to one that has an alias already.
+#[test]
+fn test_rename_name_that_is_not_found_adds_alias() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[(
+                "main.py",
+                r#"try:
+    from missing import foo
+except ImportError:
+    import missing.sub as foo
+foo.x
+from missing import foo as bar
+"#
+            )],
+            "foo"
+        ),
+        r#"From main.py:2:25 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+
+From main.py:4:27, main.py:5:1:
+main.py:2:     from missing import foo as renamed
+main.py:4:     import missing.sub as renamed
+main.py:5: renamed.x
+
+From main.py:6:21 (prepare rename refused):
+Third-party symbols cannot be renamed
+"#,
+    );
+    assert_eq!(
+        rename_from_each_occurrence(&[("main.py", "from ..missing import foo\nfoo\n")], "foo"),
+        r#"From main.py:1:23 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+
+From main.py:2:1:
+main.py:1: from ..missing import foo as renamed
+main.py:2: renamed
+"#,
+    );
+}
+
+/// A name that an import and another definition in the file bind belongs to the file. From the name
+/// in the import, rename changes the definition that the import finds, if it can.
+// Bug: from `fast.py` or the name in the import, rename changes the variable of `main.py`, but not
+// `other.py`, which imports it from there.
+#[test]
+fn test_rename_import_with_fallback() {
+    let library = [
+        ("site-packages/lib.py", "def foo(): ...\n"),
+        (
+            "main.py",
+            r#"import sys
+if sys.version_info >= (3, 0):
+    from lib import foo
+else:
+    foo = None
+foo
+def f():
+    global foo
+    foo = None
+"#,
+        ),
+        ("other.py", "from main import foo\nfoo\n"),
+    ];
+    assert_eq!(
+        rename_from_each_occurrence(&library, "foo"),
+        r#"From site-packages/lib.py:1:5 (prepare rename refused):
+Third-party symbols cannot be renamed
+
+From main.py:3:21 (prepare rename refused), other.py:1:18 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+
+From main.py:5:5 (prepare rename refused):
+No definition
+
+From main.py:6:1, main.py:8:12, main.py:9:5:
+main.py:3:     from lib import foo as renamed
+main.py:6: renamed
+main.py:8:     global renamed
+main.py:9:     renamed = None
+other.py:1: from main import renamed
+other.py:2: renamed
+
+From other.py:2:1:
+other.py:1: from main import foo as renamed
+other.py:2: renamed
+"#,
+    );
+    let project = [
+        ("fast.py", "class Foo: ...\n"),
+        (
+            "main.py",
+            r#"try:
+    from fast import Foo
+except ImportError:
+    class Foo: ...
+Foo()
+"#,
+        ),
+        ("other.py", "from main import Foo\nFoo()\n"),
+    ];
+    assert_eq!(
+        rename_from_each_occurrence(&project, "Foo"),
+        r#"From fast.py:1:7, main.py:2:22:
+fast.py:1: class renamed: ...
+main.py:2:     from fast import renamed
+main.py:4:     class renamed: ...
+main.py:5: renamed()
+
+From main.py:4:11, main.py:5:1, other.py:1:18, other.py:2:1:
+main.py:2:     from fast import Foo as renamed
+main.py:4:     class renamed: ...
+main.py:5: renamed()
+other.py:1: from main import renamed
+other.py:2: renamed()
+"#,
+    );
+}
+
+/// An assignment can bind an imported name again, to a value that it makes from the import.
+// Bug: from `lib.py`, or from the names that find its definition, rename changes the import and the
+// assignment in `main.py`, but not the uses after them.
+#[test]
+fn test_rename_import_that_an_assignment_replaces() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("lib.py", "def foo(): ...\n"),
+                (
+                    "main.py",
+                    "from functools import partial\nfrom lib import foo\nfoo = partial(foo)\nfoo()\n"
+                ),
+            ],
+            "foo"
+        ),
+        r#"From lib.py:1:5, main.py:2:17:
+lib.py:1: def renamed(): ...
+main.py:2: from lib import renamed
+main.py:3: renamed = partial(renamed)
+
+From main.py:3:1, main.py:3:15, main.py:4:1:
+main.py:2: from lib import foo as renamed
+main.py:3: renamed = partial(renamed)
+main.py:4: renamed()
+"#,
+    );
+}
+
+/// A name with definitions in two other files belongs to the file that imports both.
+// Bug: from the name in an import, rename leaves the other import alone.
+#[test]
+fn test_rename_name_imported_from_two_files() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("a.py", "def foo(): ...\n"),
+                ("b.py", "def foo(): ...\n"),
+                (
+                    "main.py",
+                    r#"try:
+    from b import foo
+except ImportError:
+    from a import foo
+foo()
+"#
+                ),
+            ],
+            "foo"
+        ),
+        r#"From a.py:1:5, main.py:4:19:
+a.py:1: def renamed(): ...
+main.py:4:     from a import renamed
+
+From b.py:1:5, main.py:2:19:
+b.py:1: def renamed(): ...
+main.py:2:     from b import renamed
+main.py:5: renamed()
+
+From main.py:5:1:
+main.py:2:     from b import foo as renamed
+main.py:4:     from a import foo as renamed
+main.py:5: renamed()
+"#,
+    );
+}
+
+/// A file can import its own variable, from itself or through another module. Such an import changes
+/// with the variable, also if the file has a stub. In a package, an import of a submodule finds that
+/// instead.
+#[test]
+fn test_rename_variable_that_its_file_imports() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("pkg/__init__.py", "from .main import Foo\n"),
+                (
+                    "pkg/main.py",
+                    r#"from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from pkg import Foo
+class Foo: ...
+def f(x: Foo) -> Foo:
+    from pkg.main import Foo
+    return Foo()
+"#
+                ),
+            ],
+            "Foo"
+        ),
+        r#"From pkg/__init__.py:1:19, pkg/main.py:3:21, pkg/main.py:4:7, pkg/main.py:5:10, pkg/main.py:5:18, pkg/main.py:6:26, pkg/main.py:7:12:
+pkg/__init__.py:1: from .main import renamed
+pkg/main.py:3:     from pkg import renamed
+pkg/main.py:4: class renamed: ...
+pkg/main.py:5: def f(x: renamed) -> renamed:
+pkg/main.py:6:     from pkg.main import renamed
+pkg/main.py:7:     return renamed()
+"#,
+    );
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                (
+                    "lib.py",
+                    "class Foo: ...\ndef f():\n    from lib import Foo\n    return Foo()\n"
+                ),
+                ("lib.pyi", "class Foo: ...\n"),
+            ],
+            "Foo"
+        ),
+        r#"From lib.py:1:7, lib.py:3:21, lib.py:4:12, lib.pyi:1:7:
+lib.py:1: class renamed: ...
+lib.py:3:     from lib import renamed
+lib.py:4:     return renamed()
+lib.pyi:1: class renamed: ...
+"#,
+    );
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                (
+                    "pkg/__init__.py",
+                    "try:\n    from pkg import sub\nexcept ImportError:\n    sub = None\nsub\n"
+                ),
+                ("pkg/sub.py", "x = 1\n"),
+            ],
+            "sub"
+        ),
+        r#"From pkg/__init__.py:2:21 (prepare rename refused):
+Cannot rename `sub`: the import would no longer find it, so rename a use of `sub` to give it an alias in this file
+
+From pkg/__init__.py:4:5, pkg/__init__.py:5:1:
+pkg/__init__.py:2:     from pkg import sub as renamed
+pkg/__init__.py:4:     renamed = None
+pkg/__init__.py:5: renamed
+"#,
+    );
+}
+
+/// `import foo.bar` after `import foo as f` binds `f` again, but does not name it.
+#[test]
+fn test_rename_alias_of_module_before_import_of_submodule() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("foo/__init__.py", ""),
+                ("foo/bar.py", "x = 1\n"),
+                ("main.py", "import foo as f\nimport foo.bar\nf.bar.x\n"),
+            ],
+            "f"
+        ),
+        r#"From main.py:1:15, main.py:3:1:
+main.py:1: import foo as renamed
+main.py:3: renamed.bar.x
+"#,
+    );
+}
+
+/// A star import, and the import of the builtins in every file, can bind a name that the file defines
+/// too. They stay as they are.
+#[test]
+fn test_rename_variable_that_a_star_import_also_binds() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("foo.py", "x = 1\n"),
+                ("lib.py", "import foo\ndef max(): ...\n"),
+                (
+                    "main.py",
+                    "from lib import *\nimport foo\nfoo.x\ndef max(): ...\nmax()\n"
+                ),
+            ],
+            "foo"
+        ),
+        r#"From lib.py:1:8 (prepare rename refused), main.py:2:8 (prepare rename refused):
+Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file
+
+From main.py:3:1:
+main.py:2: import foo as renamed
+main.py:3: renamed.x
+"#,
+    );
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("lib.py", "def max(): ...\n"),
+                (
+                    "main.py",
+                    "from lib import *\nif input():\n    max = 1\n    max\n"
+                ),
+            ],
+            "max"
+        ),
+        r#"From lib.py:1:5:
+lib.py:1: def renamed(): ...
+
+From main.py:3:5, main.py:4:5:
+main.py:3:     renamed = 1
+main.py:4:     renamed
+"#,
+    );
+    assert_eq!(
+        rename_from_each_occurrence(&[("main.py", "print(max)\n")], "max"),
+        r#"From main.py:1:7 (prepare rename refused):
+Third-party symbols cannot be renamed
+"#,
+    );
+}
+
+/// A star import and another import can find two definitions of a name. A use in a function can see
+/// either, and the star import cannot give the name an alias.
+// Bug: a use that only the other import reaches renames its definition, but not the use in the function.
+#[test]
+fn test_rename_name_that_a_star_import_and_another_import_bind() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("a.py", "class Foo: ...\n"),
+                ("b.py", "class Foo: ...\n"),
+                (
+                    "main.py",
+                    "from a import *\nfrom b import Foo\nFoo()\ndef f():\n    Foo()\n"
+                ),
+            ],
+            "Foo"
+        ),
+        r#"From a.py:1:7:
+a.py:1: class renamed: ...
+main.py:5:     renamed()
+
+From b.py:1:7, main.py:2:15, main.py:3:1:
+b.py:1: class renamed: ...
+main.py:2: from b import renamed
+main.py:3: renamed()
+
+From main.py:5:5 (prepare rename refused):
+Cannot rename `Foo`: a star import binds it, which cannot give it an alias
+"#,
+    );
+}
+
+/// The string that names a type variable changes with it, also if a function declares it `global`.
+#[test]
+fn test_rename_global_type_variable() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[(
+                "main.py",
+                "from typing import TypeVar\ndef f():\n    global T\n    T = TypeVar(\"T\")\nT\n"
+            )],
+            "T"
+        ),
+        r#"From main.py:3:12, main.py:4:5, main.py:5:1:
+main.py:3:     global renamed
+main.py:4:     renamed = TypeVar("renamed")
+main.py:5: renamed
+
+From main.py:4:18 (prepare rename refused):
+No definition
+"#,
+    );
+}
+
+/// An import in code that never runs binds nothing, although the code after it reads the name.
+#[test]
+fn test_rename_name_imported_in_code_that_never_runs() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("foo.py", "x = 1\n"),
+                (
+                    "main.py",
+                    r#"import sys
+def f():
+    if sys.platform == "none":
+        import foo
+        foo.x
+    if input():
+        foo.x
+"#
+                ),
+            ],
+            "foo"
+        ),
+        r#"From main.py:4:16 (prepare rename refused):
+Cannot rename `foo`: it is a module, so rename its file or directory instead
+
+From main.py:5:9 (prepare rename refused):
+No definition
+
+From main.py:7:9 (prepare rename refused):
+Third-party symbols cannot be renamed
+"#,
+    );
+}
+
+/// `import foo.bar` binds `foo`, and has no place for an alias.
+// Bug: from `other.py`, rename changes the fallback in `main.py`, but not the import.
+#[test]
+fn test_rename_dotted_import_with_fallback_from_other_file() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("foo/__init__.py", ""),
+                ("foo/bar.py", "x = 1\n"),
+                (
+                    "main.py",
+                    "try:\n    import foo.bar\nexcept ImportError:\n    foo = None\nfoo\n"
+                ),
+                ("other.py", "from main import foo\nfoo\n"),
+            ],
+            "foo"
+        ),
+        r#"From main.py:2:12 (prepare rename refused):
+Cannot rename `foo`: it is a module, so rename its file or directory instead
+
+From main.py:4:5 (prepare rename refused), main.py:5:1 (prepare rename refused):
+Cannot rename `foo`: `import foo.bar` binds it, and an alias there would refer to `foo.bar` instead
+
+From other.py:1:18, other.py:2:1:
+main.py:4:     renamed = None
+main.py:5: renamed
+other.py:1: from main import renamed
+other.py:2: renamed
+"#,
+    );
+}
+
+/// A package that imports its own submodule has a variable for it, but other files find the submodule
+/// by its own name whatever the package calls it. Only a star import depends on `__all__`.
+#[test]
+fn test_rename_submodule_in_its_package() {
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                ("pkg/__init__.py", "from . import sub\nsub.x\n"),
+                ("pkg/sub.py", "x = 1\n"),
+                (
+                    "main.py",
+                    "from pkg import sub\nimport pkg\nsub.x\npkg.sub.x\n"
+                ),
+            ],
+            "sub"
+        ),
+        r#"From pkg/__init__.py:1:15 (prepare rename refused), main.py:1:17 (prepare rename refused):
+Cannot rename `sub`: the import would no longer find it, so rename a use of `sub` to give it an alias in this file
+
+From pkg/__init__.py:2:1:
+pkg/__init__.py:1: from . import sub as renamed
+pkg/__init__.py:2: renamed.x
+
+From main.py:3:1:
+main.py:1: from pkg import sub as renamed
+main.py:3: renamed.x
+
+From main.py:4:5 (prepare rename refused):
+Cannot rename `pkg.sub`: it is a module, so rename its file or directory instead
+"#,
+    );
+    assert_eq!(
+        rename_from_each_occurrence(
+            &[
+                (
+                    "pkg/__init__.py",
+                    "from . import sub\n__all__ = [\"sub\"]\n"
+                ),
+                ("pkg/sub.py", "x = 1\n"),
+                ("star.py", "from pkg import *\nsub.x\n"),
+            ],
+            "sub"
+        ),
+        r#"From pkg/__init__.py:1:15 (prepare rename refused):
+Cannot rename `sub`: the import would no longer find it, so rename a use of `sub` to give it an alias in this file
+
+From pkg/__init__.py:2:13:
+pkg/__init__.py:1: from . import sub as renamed
+pkg/__init__.py:2: __all__ = ["renamed"]
+star.py:2: renamed.x
+
+From star.py:2:1 (prepare rename refused):
+Cannot rename `sub`: a star import binds it, which cannot give it an alias
 "#,
     );
 }
@@ -3590,26 +4973,17 @@ fn test_rename_override_of_bundled_member() {
     let main = "class B(dict):\n    def keys(self): return super().keys()\n    def __repr__(self) -> str: return ''\nB().keys()\nB().__repr__()\n{}.keys()\nobject().__repr__()\n";
     assert_eq!(
         rename_from_each_occurrence(&[("main.py", main)], "keys"),
-        r#"From main.py:2:9 (prepare rename refused: Cannot rename `keys`: it overrides `dict.keys`, which is outside the project), main.py:4:5 (prepare rename refused: Cannot rename `keys`: it overrides `dict.keys`, which is outside the project):
-main.py:2:     def renamed(self): return super().keys()
-main.py:4: B().renamed()
+        r#"From main.py:2:9 (prepare rename refused), main.py:4:5 (prepare rename refused):
+Cannot rename `keys`: it overrides `dict.keys`, which is outside the project
 
 From main.py:2:36 (prepare rename refused), main.py:6:4 (prepare rename refused):
-builtins (outside the project)
-main.py:2:     def keys(self): return super().renamed()
-main.py:4: B().renamed()
-main.py:6: {}.renamed()
+Third-party symbols cannot be renamed
 "#,
     );
     assert_eq!(
         rename_from_each_occurrence(&[("main.py", main)], "__repr__"),
-        r#"From main.py:3:9 (prepare rename refused: Cannot rename `__repr__`: Python looks up dunder names by name), main.py:5:5 (prepare rename refused: Cannot rename `__repr__`: Python looks up dunder names by name):
-main.py:3:     def renamed(self) -> str: return ''
-main.py:5: B().renamed()
-
-From main.py:7:10 (prepare rename refused: Cannot rename `__repr__`: Python looks up dunder names by name):
-builtins (outside the project)
-main.py:7: object().renamed()
+        r#"From main.py:3:9 (prepare rename refused), main.py:5:5 (prepare rename refused), main.py:7:10 (prepare rename refused):
+Cannot rename `__repr__`: Python looks up dunder names by name
 "#,
     );
 }
@@ -3633,21 +5007,17 @@ fn test_rename_dunder_name() {
     .join("\n");
     assert_eq!(
         report,
-        r#"From main.py:3:9 (prepare rename refused: Cannot rename `__init__`: Python looks up dunder names by name), main.py:11:5 (prepare rename refused: Cannot rename `__init__`: Python looks up dunder names by name):
-main.py:3:     def renamed(self) -> None: pass
-main.py:11: A().renamed()
+        r#"From main.py:3:9 (prepare rename refused), main.py:11:5 (prepare rename refused):
+Cannot rename `__init__`: Python looks up dunder names by name
 
-From main.py:4:9 (prepare rename refused: Cannot rename `__set_name__`: Python looks up dunder names by name), main.py:12:5 (prepare rename refused: Cannot rename `__set_name__`: Python looks up dunder names by name):
-main.py:4:     def renamed(self, owner: type, name: str) -> None: pass
-main.py:12: A().renamed(A, '')
+From main.py:4:9 (prepare rename refused), main.py:12:5 (prepare rename refused):
+Cannot rename `__set_name__`: Python looks up dunder names by name
 
-From main.py:9:9 (prepare rename refused: Cannot rename `__post_init__`: Python looks up dunder names by name), main.py:13:5 (prepare rename refused: Cannot rename `__post_init__`: Python looks up dunder names by name):
-main.py:9:     def renamed(self) -> None: pass
-main.py:13: D().renamed()
+From main.py:9:9 (prepare rename refused), main.py:13:5 (prepare rename refused):
+Cannot rename `__post_init__`: Python looks up dunder names by name
 
-From main.py:10:5 (prepare rename refused: Cannot rename `__getattr__`: Python looks up dunder names by name), main.py:14:1 (prepare rename refused: Cannot rename `__getattr__`: Python looks up dunder names by name):
-main.py:10: def renamed(name: str) -> int: return 0
-main.py:14: renamed('')
+From main.py:10:5 (prepare rename refused), main.py:14:1 (prepare rename refused):
+Cannot rename `__getattr__`: Python looks up dunder names by name
 
 From main.py:5:9, main.py:5:33:
 main.py:5:     def renamed(self) -> None: self.renamed()
@@ -3682,10 +5052,12 @@ fn test_rename_override_of_third_party_member() {
             "forward"
         ),
         r#"From site-packages/nn.py:2:9 (prepare rename refused):
-main.py:2: Model().renamed()
-site-packages/nn.py:2:     def renamed(self): pass
+Third-party symbols cannot be renamed
 
-From model.py:3:9 (prepare rename refused: Cannot rename `forward`: it overrides `Module.forward`, which is outside the project), main.py:2:9:
+From model.py:3:9 (prepare rename refused):
+Cannot rename `forward`: it overrides `Module.forward`, which is outside the project
+
+From main.py:2:9:
 main.py:2: Model().renamed()
 model.py:3:     def renamed(self): pass
 "#,

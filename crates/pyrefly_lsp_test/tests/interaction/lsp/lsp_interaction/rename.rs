@@ -120,8 +120,10 @@ fn test_prepare_rename() {
     interaction.shutdown().unwrap();
 }
 
+/// Rename cannot edit a library, so from a use of a name that it imports, it gives the import an
+/// alias, and from the name in the import, it refuses.
 #[test]
-fn test_rename_third_party_symbols_in_venv_is_not_allowed() {
+fn test_rename_third_party_symbol_in_venv() {
     let root = get_test_files_root();
     let root_path = root.path().join("rename_third_party");
     let scope_uri = Uri::from_file_path(root_path.clone()).unwrap();
@@ -136,43 +138,59 @@ fn test_rename_third_party_symbols_in_venv_is_not_allowed() {
         })
         .unwrap();
 
-    let user_code = root_path.join("user_code.py");
-
+    let user_code = Uri::from_file_path(root_path.join("user_code.py"))
+        .unwrap()
+        .to_string();
     interaction.client.did_open("user_code.py");
 
-    // Verify that prepareRename returns null, indicating that renaming third party symbols is not allowed
+    // `external_function` in `external_result = external_function()`.
+    let mut params = json!({
+        "textDocument": {"uri": user_code},
+        "position": {"line": 14, "character": 25},
+        "newName": "renamed",
+    });
+    let range = json!({
+        "start": {"line": 14, "character": 22},
+        "end": {"line": 14, "character": 39},
+    });
     interaction
         .client
-        .send_request::<PrepareRenameRequest>(json!({
-            "textDocument": {
-                "uri": Uri::from_file_path(&user_code).unwrap().to_string()
-            },
-            "position": {
-                "line": 14,  // Line with "external_result = external_function()"
-                "character": 25  // Position on "external_function"
+        .send_request::<PrepareRenameRequest>(params.clone())
+        .expect_response(range.clone())
+        .unwrap();
+    let after_import = json!({"line": 5, "character": 45});
+    interaction
+        .client
+        .send_request::<RenameRequest>(params.clone())
+        .expect_response(json!({
+            "changes": {
+                user_code: [
+                    {
+                        "newText": " as renamed",
+                        "range": {"start": after_import, "end": after_import},
+                    },
+                    {"newText": "renamed", "range": range},
+                ],
             }
         }))
-        .expect_response(serde_json::Value::Null)
         .unwrap();
 
-    // Verify that attempting to rename a third party symbol returns an error
+    // `external_function` in `from third_party_lib import external_function`.
+    params["position"] = json!({"line": 5, "character": 30});
+    let refusal = json!({
+        "code": -32600,
+        "message": "Cannot rename `external_function`: the import would no longer find it, so rename a use of `external_function` to give it an alias in this file",
+        "data": null,
+    });
     interaction
         .client
-        .send_request::<RenameRequest>(json!({
-            "textDocument": {
-                "uri": Uri::from_file_path(&user_code).unwrap().to_string()
-            },
-            "position": {
-                "line": 14,  // Line with "external_result = external_function()"
-                "character": 25  // Position on "external_function"
-            },
-            "newName": "new_external_function"
-        }))
-        .expect_response_error(json!({
-            "code": -32600,
-            "message": "Third-party symbols cannot be renamed",
-            "data": null,
-        }))
+        .send_request::<PrepareRenameRequest>(params.clone())
+        .expect_response_error(refusal.clone())
+        .unwrap();
+    interaction
+        .client
+        .send_request::<RenameRequest>(params)
+        .expect_response_error(refusal)
         .unwrap();
 
     interaction.shutdown().unwrap();
@@ -274,6 +292,153 @@ fn test_rename_override_of_bundled_member_in_unopened_file() {
             "data": null,
         }))
         .unwrap();
+
+    interaction.shutdown().unwrap();
+}
+
+/// The name in `import foo` is the module's, so the editor shows why rename refuses there before the
+/// user types a new name. From a use of `foo`, the import gets an alias, and a file that is not open
+/// imports the new name.
+#[test]
+fn test_rename_imported_module() {
+    let root = TempDir::new().unwrap();
+    let write = |file: &str, code: &str| {
+        let path = root.path().join(file);
+        std::fs::write(&path, code).unwrap();
+        Uri::from_file_path(&path).unwrap().to_string()
+    };
+    write("foo.py", "x = 1\n");
+    let main = write("main.py", "import foo\nfoo.x\n");
+    let other = write("other.py", "from main import foo\n");
+
+    let mut interaction = LspInteraction::new_with_args(LspInteractionArgs {
+        args: LspArgs {
+            indexing_mode: IndexingMode::LazyBlocking,
+            ..LspInteractionArgs::default().args
+        },
+        ..Default::default()
+    });
+    interaction.set_root(root.path().to_path_buf());
+    interaction
+        .initialize(InitializeSettings {
+            workspace_folders: Some(vec![(
+                "test".to_owned(),
+                Uri::from_file_path(root.path()).unwrap(),
+            )]),
+            configuration: Some(Some(json!([{ "indexing_mode": "lazy_blocking" }]))),
+            ..Default::default()
+        })
+        .unwrap();
+    interaction.client.did_open("main.py");
+
+    let refusal = json!({
+        "code": -32600,
+        "message": "Cannot rename `foo`: the import would no longer find it, so rename a use of `foo` to give it an alias in this file",
+        "data": null,
+    });
+    interaction
+        .client
+        .send_request::<PrepareRenameRequest>(json!({
+            "textDocument": {"uri": main},
+            "position": {"line": 0, "character": 7},
+        }))
+        .expect_response_error(refusal.clone())
+        .unwrap();
+    // An editor can also rename without asking first.
+    interaction
+        .client
+        .send_request::<RenameRequest>(json!({
+            "textDocument": {"uri": main},
+            "position": {"line": 0, "character": 7},
+            "newName": "bar",
+        }))
+        .expect_response_error(refusal)
+        .unwrap();
+    let edit = |new_text: &str, line: u32, start: u32, end: u32| {
+        json!({
+            "newText": new_text,
+            "range": {
+                "start": {"line": line, "character": start},
+                "end": {"line": line, "character": end},
+            },
+        })
+    };
+    interaction
+        .client
+        .send_request::<RenameRequest>(json!({
+            "textDocument": {"uri": main},
+            "position": {"line": 1, "character": 0},
+            "newName": "bar",
+        }))
+        .expect_response(json!({
+            "changes": {
+                main: [edit(" as bar", 0, 10, 10), edit("bar", 1, 0, 3)],
+                other: [edit("bar", 0, 17, 20)],
+            }
+        }))
+        .unwrap();
+
+    interaction.shutdown().unwrap();
+}
+
+/// Rename refuses an imported name that has no binding: `*`, and a name that an import in code which
+/// never runs or is not checked imports.
+#[test]
+fn test_rename_imported_name_without_binding() {
+    let root = TempDir::new().unwrap();
+    let write = |file: &str, code: &str| std::fs::write(root.path().join(file), code).unwrap();
+    write("lib.py", "def foo(): ...\n");
+    // Each file ends with an import of the name.
+    let files = [
+        ("star.py", "from lib import *\n"),
+        ("syntax_error.py", "from lib import *, foo\n"),
+        ("never.py", "if False:\n    from lib import foo\n"),
+        (
+            "platform.py",
+            "import sys\nif sys.platform == 'none':\n    from lib import foo\n",
+        ),
+        (
+            "version.py",
+            "import sys\nif sys.version_info < (3, 0):\n    from lib import foo\n",
+        ),
+        (
+            "not_checked.py",
+            "from typing import no_type_check\n@no_type_check\ndef f():\n    from lib import foo\n",
+        ),
+    ];
+    for (file, code) in files {
+        write(file, code);
+    }
+
+    let mut interaction = LspInteraction::new();
+    interaction.set_root(root.path().to_path_buf());
+    interaction
+        .initialize(InitializeSettings::default())
+        .unwrap();
+    for (file, code) in files {
+        interaction.client.did_open(file);
+        let name = code.rfind("import ").unwrap() + "import ".len();
+        let line_start = code[..name].rfind('\n').map_or(0, |i| i + 1);
+        let params = json!({
+            "textDocument": {"uri": Uri::from_file_path(root.path().join(file)).unwrap().to_string()},
+            "position": {"line": code[..name].lines().count() - 1, "character": name - line_start},
+            "newName": "renamed",
+        });
+        interaction
+            .client
+            .send_request::<PrepareRenameRequest>(params.clone())
+            .expect_response(json!(null))
+            .unwrap();
+        interaction
+            .client
+            .send_request::<RenameRequest>(params)
+            .expect_response_error(json!({
+                "code": -32600,
+                "message": "Third-party symbols cannot be renamed",
+                "data": null,
+            }))
+            .unwrap();
+    }
 
     interaction.shutdown().unwrap();
 }

@@ -397,7 +397,7 @@ impl From<TypeCheckingMode> for pyrefly_config::resolve_unconfigured::Unconfigur
 pub(crate) const MIN_CHARACTERS_TYPED_AUTOIMPORT: usize = 3;
 
 /// Determines what to do when finding definitions. Do we continue searching, or stop somewhere intermediate?
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImportBehavior {
     /// Stop at all imports (both renamed and non-renamed)
     StopAtEverything,
@@ -487,6 +487,9 @@ pub(crate) enum RenameRefusal {
     /// other name.
     #[error("Cannot rename `{name}`: Python looks up dunder names by name")]
     DunderName { name: Name },
+    /// The name is a module's, or an import binds it and cannot give it an alias.
+    #[error("Cannot rename `{name}`: {reason}")]
+    Module { name: Name, reason: String },
 }
 
 /// Which reference edges to collect for a definition.
@@ -513,6 +516,10 @@ pub(crate) struct ReferenceOptions {
     /// Include other assignments to the same symbol and the uses reaching those assignments.
     /// Value-sensitive consumers must disable this to keep references to one definition.
     pub(crate) include_reassignments: bool,
+    /// Take each import of the name in the definition's file as an assignment to it, for rename.
+    /// If the import has no alias and finds another definition, the search finds the empty range
+    /// after the name, the place for an alias.
+    pub(crate) alias_imports: bool,
     /// Include each read that the definition, or one of the other assignments, may be the value
     /// of, also where go-to-definition from the read goes to another definition: after
     /// `if c: def foo(): ...` and a call `foo()`, the call for both functions; after
@@ -538,6 +545,7 @@ impl ReferenceOptions {
             overridden_members: OverriddenMembers::Ignore,
             include_child_implementations: true,
             include_reassignments: true,
+            alias_imports: false,
             include_shared_reads: true,
         }
     }
@@ -568,6 +576,7 @@ impl ReferenceOptions {
             overridden_members: OverriddenMembers::IncludeAll,
             include_child_implementations: true,
             include_reassignments: true,
+            alias_imports: false,
             include_shared_reads: false,
         }
     }
@@ -584,6 +593,7 @@ fn may_dispatch_to(receiver: Option<Class>, dispatch_ancestors: Option<&HashSet<
 /// A predicate for "this candidate denotes the definition at `definition_range`". Exact byte
 /// ranges can disagree (e.g. CRLF/LF differences between the on-disk and in-memory copies of a
 /// file), so it falls back to the symbol name and line number, which are encoding-invariant.
+/// The empty range of a module, at the start of its file, is not a name on the first line.
 /// The definition's own name and line are resolved once, not per candidate.
 fn definition_matcher(
     module: &Module,
@@ -594,6 +604,7 @@ fn definition_matcher(
     move |candidate_range, candidate_name| {
         candidate_range == definition_range
             || (candidate_name == definition_name
+                && !candidate_range.is_empty()
                 && module.to_lsp_position(candidate_range.start()).line == definition_line)
     }
 }
@@ -607,6 +618,16 @@ pub(crate) fn exact_forward_ref(literal: &ExprStringLiteral, source: &str) -> Op
     } else {
         None
     }
+}
+
+/// The binding of `name` at `range`: a definition, or an import such as `import foo`.
+fn binding_at(bindings: &Bindings, name: &Name, range: TextRange) -> Option<Idx<Key>> {
+    [
+        Key::Definition(ShortIdentifier::from_text_range(range)),
+        Key::Import(Box::new((name.clone(), range))),
+    ]
+    .iter()
+    .find_map(|key| bindings.key_to_idx_hashed_opt(Hashed::new(key)))
 }
 
 /// The assignments to one name in the scope owning `definition_range`, and that scope's
@@ -1967,6 +1988,19 @@ impl<'a> Transaction<'a> {
         name: Name,
         preference: FindPreference,
     ) -> Option<(Handle, Name, Export)> {
+        self.resolve_named_import_until(handle, module_name, name, preference, None)
+    }
+
+    /// Like `resolve_named_import`, but an import in the file `until` that binds the name is its
+    /// definition.
+    fn resolve_named_import_until(
+        &self,
+        handle: &Handle,
+        module_name: ModuleName,
+        name: Name,
+        preference: FindPreference,
+        until: Option<&Path>,
+    ) -> Option<(Handle, Name, Export)> {
         let original_name = name.clone();
         let mut m = module_name;
         let mut visited = SmallSet::new();
@@ -2020,9 +2054,26 @@ impl<'a> Transaction<'a> {
                     return Some((hop_handle, name, export));
                 }
                 ExportLocation::OtherModule(module, aliased_name) => {
+                    let exports = self.get_exports_data(&hop_handle);
+                    // Other files find a submodule that `from . import sub` binds in its package by
+                    // its own name, unless a star import finds the name in `__all__`.
+                    if until == Some(hop_handle.path().as_path())
+                        && (module != m || exports.is_dunder_all_export(&name))
+                        && let Some(location) = exports.definition_range(&name)
+                    {
+                        let export = Export {
+                            location,
+                            symbol_kind: None,
+                            doc_ranges: DocRanges::default(),
+                            deprecation: None,
+                            is_final: false,
+                            special_export: None,
+                        };
+                        return Some((hop_handle, name, export));
+                    }
                     // `import x` or `import x as name` in `m` binds `name` to the module `x`, and
                     // `from . import x` in a package binds `x` to its submodule.
-                    let imported_module = self.get_exports_data(&hop_handle).imported_module(&name);
+                    let imported_module = exports.imported_module(&name);
                     if let Some(aliased_name) = aliased_name {
                         // `from module import x as y` or `import module as y` in `m` defines a new
                         // name `y`. Unless every import is followed, it is the definition, as a
@@ -2033,8 +2084,7 @@ impl<'a> Transaction<'a> {
                             preference.import_behavior,
                             ImportBehavior::JumpThroughEverything
                         ) {
-                            let location = self
-                                .get_exports_data(&hop_handle)
+                            let location = exports
                                 .definition_range(&name)
                                 .expect("an aliased re-export is defined in its module");
                             let (_, _, export) = self.resolve_named_import(
@@ -2091,7 +2141,7 @@ impl<'a> Transaction<'a> {
         // `posix`, which has only a stub, and `posix.pyi` re-exports it from `os`. Preferring
         // stubs resolves imports the way the type checker does, which avoids such cycles.
         if !preference.prefer_pyi && !preference.disable_style_fallback {
-            return self.resolve_named_import(
+            return self.resolve_named_import_until(
                 handle,
                 module_name,
                 original_name,
@@ -2099,6 +2149,7 @@ impl<'a> Transaction<'a> {
                     prefer_pyi: true,
                     ..preference
                 },
+                until,
             );
         }
         None
@@ -2544,7 +2595,7 @@ impl<'a> Transaction<'a> {
         let same_symbol = back.module.path().as_path() == definition.module.path().as_path()
             && (back.range == definition.range
                 || self
-                    .declaration_group(&handle, definition.range)
+                    .declaration_group(&handle, definition.range, false)
                     .is_some_and(|(_, group)| group.contains(&back.range)));
         same_symbol.then_some(partner)
     }
@@ -5299,11 +5350,208 @@ impl<'a> Transaction<'a> {
         paths
     }
 
+    /// Whether the name at `range` is that of what an import imports, as `foo` in `import foo`, in
+    /// `from m import foo` and in `from m import foo as bar`.
+    fn is_imported_name(&self, handle: &Handle, range: TextRange) -> bool {
+        matches!(
+            self.identifier_at(handle, range.start()),
+            Some(IdentifierWithContext {
+                context: IdentifierContext::ImportedModule { .. }
+                    | IdentifierContext::ImportedName { .. },
+                ..
+            })
+        )
+    }
+
+    /// The definition that the import `idx` finds, or a module, whose range is empty.
+    fn found_by_import(
+        &self,
+        handle: &Handle,
+        bindings: &Bindings,
+        idx: Idx<Key>,
+    ) -> Option<(Handle, TextRange)> {
+        // `from . import sub` in a package finds the submodule, although the package can have a
+        // variable with the same name.
+        if let Binding::Import(import) = bindings.get(idx)
+            && import.module == handle.module()
+            && let Some(submodule) = self
+                .import_handle(handle, import.module.append(&import.name), None)
+                .finding()
+        {
+            return Some((submodule, TextRange::default()));
+        }
+        let key = bindings.idx_to_key(idx);
+        let find = |prefer_pyi| {
+            let preference = FindPreference {
+                import_behavior: ImportBehavior::StopAtRenamedImports,
+                prefer_pyi,
+                ..Default::default()
+            };
+            let (file, export) = self.find_export_for_key(handle, key, preference).ok()??;
+            // The import itself stands for a definition that is not found.
+            (file.path() != handle.path() || export.location != key.range())
+                .then_some((file, export.location))
+        };
+        // A stub of this file defines the names of this file too.
+        find(false)
+            .filter(|(file, _)| file.path() == handle.path())
+            .or_else(|| find(true))
+    }
+
+    /// How rename takes the imports of the variable at `position`. Rename changes the name in an
+    /// import only if it also changes the definition that the import finds. Otherwise, an import
+    /// without an alias gets one.
+    ///
+    /// So a variable that is nothing but imports of one definition, which rename can change, is that
+    /// definition. Any other variable belongs to its file, where each import is an assignment to it.
+    /// `Err` is why rename refuses.
+    fn rename_import_behavior(
+        &self,
+        handle: &Handle,
+        position: TextSize,
+        identifier: Option<&Identifier>,
+    ) -> Result<ImportBehavior, RenameRefusal> {
+        let ordinary = Ok(ImportBehavior::StopAtRenamedImports);
+        let Some(answers) = self.get_answers(handle) else {
+            return ordinary;
+        };
+        let bindings = answers.bindings();
+        let imported = identifier.filter(|x| {
+            binding_at(bindings, &x.id, x.range).is_some() && self.is_imported_name(handle, x.range)
+        });
+        let (name, range) = if let Some(imported) = imported {
+            (imported.id.clone(), imported.range)
+        } else if let Ok(definitions) = self.find_definition(
+            handle,
+            position,
+            FindPreference {
+                import_behavior: ImportBehavior::StopAtEverything,
+                resolve_call_dunders: false,
+                ..Default::default()
+            },
+        ) && let definition = definitions.first()
+            && definition.module.path() == handle.path()
+            // A builtin is a name that every file imports, at an empty range.
+            && !definition.definition_range.is_empty()
+            && let Some(name) = &definition.display_name
+        {
+            (Name::new(name), definition.definition_range)
+        } else {
+            return ordinary;
+        };
+        let is_import = |idx: Idx<Key>| match (bindings.idx_to_key(idx), bindings.get(idx)) {
+            (Key::Import(import), _) => import.0 == name,
+            (_, Binding::Module(import)) => import.0.as_str() == name.as_str(),
+            (_, Binding::Import(import)) => {
+                import.name == name && !matches!(import.alias, ImportAlias::Renamed(_))
+            }
+            // The binder cannot resolve the module in `from ..m import foo`.
+            (key, Binding::Any(AnyStyle::Error)) => {
+                bindings.module().code_at(key.range()) == name.as_str()
+                    && self.is_imported_name(handle, key.range())
+            }
+            _ => false,
+        };
+        // Few names have an import, and finding all assignments to a name that has many is slow.
+        if !bindings.keys::<Key>().any(is_import) {
+            return ordinary;
+        }
+        let mut declarations = self
+            .declaration_group(handle, range, true)
+            .map_or_else(|| vec![range], |(_, declarations)| declarations);
+        // `declaration_group` goes by the text at `range`, which is `*` for a star import.
+        if bindings.module().code_at(range) == "*" {
+            declarations.extend(self.get_exports_data(handle).definition_range(&name));
+        }
+        let variable: Vec<Idx<Key>> = declarations
+            .iter()
+            .filter_map(|range| binding_at(bindings, &name, *range))
+            .collect();
+        let is_variable = |file: &Handle, range: TextRange| {
+            file.path() == handle.path() && declarations.contains(&range)
+        };
+        // The definition that an import finds, if it is not this variable and rename can change it.
+        // The definition of a module is its file, which rename does not change.
+        let other_definition = |idx: Idx<Key>| {
+            let (file, range) = self.found_by_import(handle, bindings, idx)?;
+            let is_editable = self.is_editable(&self.get_module_info(&file)?, handle);
+            (is_editable && !range.is_empty() && !is_variable(&file, range))
+                .then_some((file, range))
+        };
+        let Some(import) = variable.iter().copied().find(|idx| {
+            is_import(*idx)
+                && self
+                    .found_by_import(handle, bindings, *idx)
+                    .is_none_or(|(file, range)| !is_variable(&file, range))
+        }) else {
+            return ordinary;
+        };
+        // The name in an import is that of the definition, whatever else binds the variable.
+        if let Ok(Some(_)) = variable
+            .iter()
+            .filter(|idx| imported.is_none() || bindings.idx_to_key(**idx).range() == range)
+            .map(|idx| other_definition(*idx))
+            .all_equal_value()
+        {
+            return ordinary;
+        }
+        let refuse = |reason: &str| {
+            Err(RenameRefusal::Module {
+                name: name.clone(),
+                reason: reason.to_owned(),
+            })
+        };
+        for idx in variable {
+            let key = bindings.idx_to_key(idx);
+            match bindings.get(idx) {
+                _ if !matches!(key, Key::Import(_)) => {}
+                Binding::Module(import) if import.0.as_str() != name.as_str() => {
+                    return refuse(&format!(
+                        "`import {0}` binds it, and an alias there would refer to `{0}` instead",
+                        import.0
+                    ));
+                }
+                // The import can spell the name with letters that Python normalizes.
+                Binding::Module(_) if bindings.module().code_at(key.range()) == name.as_str() => {}
+                Binding::Module(_) => return Err(RenameRefusal::NotRenamable),
+                _ => return refuse("a star import binds it, which cannot give it an alias"),
+            }
+        }
+        if self.get_ast(handle).is_some_and(|ast| {
+            let import = bindings.idx_to_key(import).range();
+            Ast::enclosing_class(&Ast::locate_node(&ast, import.start())).is_some()
+        }) {
+            return refuse("a class body imports it, so it is an attribute of the class");
+        }
+        // Other files find a global name in the stub of its module, if there is one. If it is this
+        // file, a plain import does not export the name.
+        if self
+            .get_exports_data(handle)
+            .definition_range(&name)
+            .is_some_and(|range| declarations.contains(&range))
+            && let Some(stub) = self.import_handle(handle, handle.module(), None).finding()
+            && stub.path().style() == ModuleStyle::Interface
+            && self.get_exports(&stub).contains_key(&name)
+            && (stub.path() != handle.path()
+                || !self.get_exports_data(&stub).is_implicit_reexport(&name))
+        {
+            return refuse("other files find that name in a stub");
+        }
+        if imported.is_some() {
+            return refuse(&format!(
+                "the import would no longer find it, so rename a use of `{name}` to give it an alias in this file"
+            ));
+        }
+        Ok(ImportBehavior::StopAtEverything)
+    }
+
+    /// The range of the name at `position` that rename would replace, and how it takes the imports
+    /// of the name.
     pub(crate) fn prepare_rename(
         &self,
         handle: &Handle,
         position: TextSize,
-    ) -> Result<TextRange, RenameRefusal> {
+    ) -> Result<(TextRange, ImportBehavior), RenameRefusal> {
         let identifier_context = self.identifier_at(handle, position);
         let symbol_literal_range = if identifier_context.is_none()
             && let Some(answers) = self.get_answers(handle)
@@ -5342,11 +5590,16 @@ impl<'a> Transaction<'a> {
             None
         };
 
+        let import_behavior = self.rename_import_behavior(
+            handle,
+            position,
+            identifier_context.as_ref().map(|x| &x.identifier),
+        )?;
         let definitions = match self.find_definition(
             handle,
             position,
             FindPreference {
-                import_behavior: ImportBehavior::StopAtRenamedImports,
+                import_behavior,
                 resolve_call_dunders: false,
                 ..Default::default()
             },
@@ -5375,6 +5628,7 @@ impl<'a> Transaction<'a> {
         }
 
         for FindDefinitionItemWithDocstring {
+            metadata,
             module,
             definition_range,
             ..
@@ -5386,6 +5640,24 @@ impl<'a> Transaction<'a> {
             }
             if !self.is_editable(&module, handle) {
                 return Err(RenameRefusal::NotRenamable);
+            }
+            // The name in an import is a variable here only if the import binds it. In
+            // `from missing import foo as bar`, `foo` is a name in the missing module, and an import
+            // in code that never runs binds nothing.
+            if import_behavior == ImportBehavior::StopAtRenamedImports
+                && !matches!(metadata, DefinitionMetadata::Attribute)
+                && module.path() == handle.path()
+                && self.is_imported_name(handle, definition_range)
+            {
+                return Err(RenameRefusal::NotRenamable);
+            }
+            // The definition of a module is the empty range at the start of its file, where an edit
+            // would insert the new name.
+            if definition_range.is_empty() {
+                return Err(RenameRefusal::Module {
+                    name: Name::new(module.name().as_str()),
+                    reason: "it is a module, so rename its file or directory instead".to_owned(),
+                });
             }
 
             // A class member is renamed together with the members that it overrides, or it would
@@ -5422,6 +5694,7 @@ impl<'a> Transaction<'a> {
                     .map(|(name, _)| name.range)
             })
             .or(symbol_literal_range)
+            .map(|range| (range, import_behavior))
             .ok_or(RenameRefusal::NotRenamable)
     }
 
@@ -5522,15 +5795,18 @@ impl<'a> Transaction<'a> {
                 .iter()
                 .chain(&index.renamed_imports)
             {
-                if let Some((imported_handle, resolved_name, export)) = self.resolve_named_import(
-                    handle,
-                    *imported_module_name,
-                    imported_name.clone(),
-                    FindPreference {
-                        import_behavior: ImportBehavior::StopAtRenamedImports,
-                        ..Default::default()
-                    },
-                ) && imported_handle.path().as_path() == module.path().as_path()
+                if let Some((imported_handle, resolved_name, export)) = self
+                    .resolve_named_import_until(
+                        handle,
+                        *imported_module_name,
+                        imported_name.clone(),
+                        FindPreference {
+                            import_behavior: ImportBehavior::StopAtRenamedImports,
+                            ..Default::default()
+                        },
+                        Some(module.path().as_path()),
+                    )
+                    && imported_handle.path().as_path() == module.path().as_path()
                     && matches_definition(export.location, resolved_name.as_str())
                 {
                     references.extend(ranges.iter().copied());
@@ -5650,31 +5926,41 @@ impl<'a> Transaction<'a> {
     }
 
     /// Module exports and class fields use the owning scope's static definition range.
-    /// A renamed import can share that local identity; an unaliased external import cannot.
+    /// A renamed import can share that local identity; an unaliased external import can only if
+    /// `takes_imports`.
     fn canonical_reference_range(
         &self,
         handle: &Handle,
         definition_range: TextRange,
+        takes_imports: bool,
     ) -> Option<TextRange> {
-        let (canonical_range, declarations) = self.declaration_group(handle, definition_range)?;
+        let (canonical_range, declarations) =
+            self.declaration_group(handle, definition_range, takes_imports)?;
         // A static declaration need not be recorded in the assignment group, such as a
         // parameter bound before the body's static scope is initialized.
         if !declarations.contains(&canonical_range) {
             return None;
         }
-        let key = Key::Definition(ShortIdentifier::from_text_range(canonical_range));
-        self.local_definition_range(handle, &key)?;
+        let answers = self.get_answers(handle)?;
+        let bindings = answers.bindings();
+        let name = Name::new(bindings.module().code_at(definition_range));
+        let canonical = binding_at(bindings, &name, canonical_range)?;
+        if !takes_imports {
+            self.local_definition_range(handle, bindings.idx_to_key(canonical))?;
+        }
         Some(canonical_range)
     }
 
     /// The declarations that are one symbol with the declaration at `range`, and the static one
     /// among them, which other modules resolve to. These are the assignments to one name in its
     /// scope, and the occurrences that the binder links to one of them, such as the parameter of
-    /// each signature in an `@overload` chain, or a `global` name.
+    /// each signature in an `@overload` chain, or a `global` name. If `takes_imports`, every import
+    /// that binds the name, except a star import, is one of them, at the range of what it imports.
     fn declaration_group(
         &self,
         handle: &Handle,
         range: TextRange,
+        takes_imports: bool,
     ) -> Option<(TextRange, Vec<TextRange>)> {
         let answers = self.get_answers(handle)?;
         let bindings = answers.bindings();
@@ -5688,17 +5974,30 @@ impl<'a> Transaction<'a> {
             let parameter = Key::Definition(ShortIdentifier::from_text_range(static_range));
             let parameter = bindings
                 .key_to_idx_hashed_opt(Hashed::new(&parameter))
-                .filter(|idx| bindings.get(*idx).symbol_kind() == Some(SymbolKind::Parameter))
-                .map(|idx| bindings.idx_to_key(idx));
+                .filter(|idx| bindings.get(*idx).symbol_kind() == Some(SymbolKind::Parameter));
             let ranges = branches
                 .iter()
-                .map(|branch| bindings.idx_to_key(branch.value_key))
+                .map(|branch| branch.value_key)
                 .chain(parameter)
-                .filter(|key| self.local_definition_range(handle, key).is_some())
-                .map(Ranged::range)
-                .filter(|range| module.code_at(*range) == name.as_str())
+                .filter(|idx| {
+                    let key = bindings.idx_to_key(*idx);
+                    let is_name = module.code_at(key.range()) == name.as_str();
+                    if takes_imports {
+                        // `import a.b` binds `a` at the range of `a.b`.
+                        let is_module = matches!(bindings.get(*idx), Binding::Module(_));
+                        is_name || is_module && matches!(key, Key::Import(_))
+                    } else {
+                        is_name && self.local_definition_range(handle, key).is_some()
+                    }
+                })
+                .map(|idx| bindings.idx_to_key(idx).range())
                 .collect::<Vec<_>>();
             Some((static_range, ranges))
+        };
+        let is_declaration = |range: &TextRange| {
+            takes_imports
+                || !binding_at(bindings, &name, *range)
+                    .is_some_and(|idx| matches!(bindings.idx_to_key(idx), Key::Import(_)))
         };
         let mut declarations = vec![range];
         let mut next = 0;
@@ -5714,6 +6013,7 @@ impl<'a> Transaction<'a> {
                         .filter(|(_, definition)| **definition == declaration)
                         .map(|(occurrence, _)| *occurrence),
                 )
+                .filter(is_declaration)
                 .chain(assignments(declaration).map_or_else(Vec::new, |(_, ranges)| ranges))
                 .collect::<Vec<_>>();
             for member in members {
@@ -5752,7 +6052,9 @@ impl<'a> Transaction<'a> {
         if handle.path() == module.path() {
             let canonical_range = options
                 .include_reassignments
-                .then(|| self.canonical_reference_range(handle, definition_range))
+                .then(|| {
+                    self.canonical_reference_range(handle, definition_range, options.alias_imports)
+                })
                 .flatten();
             // A reassigned class field and a module variable, such as `f` in `lib.f`, are also
             // variables of their scope, where plain names refer to them.
@@ -5862,6 +6164,31 @@ impl<'a> Transaction<'a> {
             && handle.path() == module.path()
         {
             references.retain(|range| *range != requested_range);
+        }
+        if options.alias_imports
+            && handle.path() == module.path()
+            && let Some(answers) = self.get_answers(handle)
+        {
+            let bindings = answers.bindings();
+            references = references
+                .iter()
+                .filter_map(|range| {
+                    // An import that finds this variable changes with it.
+                    let import = binding_at(bindings, &definition_name, *range)
+                        .filter(|_| self.is_imported_name(handle, *range));
+                    if import.is_none_or(|idx| {
+                        self.found_by_import(handle, bindings, idx)
+                            .is_some_and(|(file, found)| {
+                                file.path() == handle.path() && references.contains(&found)
+                            })
+                    }) {
+                        return Some(*range);
+                    }
+                    // An alias in `import a.b` would not bind `a`.
+                    (module.code_at(*range) == definition_name.as_str())
+                        .then(|| TextRange::empty(range.end()))
+                })
+                .collect();
         }
         references.sort_by_key(|range| range.start());
         references.dedup();
@@ -6051,7 +6378,7 @@ impl<'a> Transaction<'a> {
             return Vec::new();
         }
         let declarations = if handle.path() == definition_module.path()
-            && let Some((_, declarations)) = self.declaration_group(handle, definition_range)
+            && let Some((_, declarations)) = self.declaration_group(handle, definition_range, false)
         {
             declarations
         } else {
@@ -6092,7 +6419,8 @@ impl<'a> Transaction<'a> {
         let bindings = answers.bindings();
         let mut definition_ranges = HashSet::from([definition_range]);
         if options.include_reassignments
-            && let Some((_, declarations)) = self.declaration_group(handle, definition_range)
+            && let Some((_, declarations)) =
+                self.declaration_group(handle, definition_range, options.alias_imports)
         {
             definition_ranges.extend(declarations);
         }
@@ -6102,9 +6430,25 @@ impl<'a> Transaction<'a> {
                 .copied()
                 .filter(|range| *range != definition_range),
         );
+        let preference = FindPreference {
+            import_behavior: ImportBehavior::StopAtRenamedImports,
+            prefer_pyi: false,
+            ..Default::default()
+        };
+        // With `alias_imports`, a name also leads to one of the definitions if that is an import.
+        let preferences =
+            iter::once(preference).chain(options.alias_imports.then_some(FindPreference {
+                import_behavior: ImportBehavior::StopAtEverything,
+                ..preference
+            }));
+        let is_local = |(def_handle, export): (Handle, Export)| {
+            def_handle.path() == handle.path() && definition_ranges.contains(&export.location)
+        };
         let is_valid_key = |key: &Key| {
-            self.local_definition_range(handle, key)
-                .is_some_and(|location| definition_ranges.contains(&location))
+            preferences.clone().any(|preference| {
+                self.find_export_for_key(handle, key, preference)
+                    .is_ok_and(|export| export.is_some_and(is_local))
+            })
         };
         references.extend(bindings.dunder_all_entries().iter().filter_map(|entry| {
             (entry.id == *expected_name
@@ -6114,11 +6458,7 @@ impl<'a> Transaction<'a> {
             .then_some(entry.range)
         }));
         let index = answers.def_use_index();
-        let definition_key = |range: TextRange| {
-            bindings.key_to_idx_hashed_opt(Hashed::new(&Key::Definition(
-                ShortIdentifier::from_text_range(range),
-            )))
-        };
+        let definition_key = |range: TextRange| binding_at(bindings, expected_name, range);
         let assignments: Vec<Idx<Key>> = definition_ranges
             .iter()
             .copied()
@@ -6139,6 +6479,11 @@ impl<'a> Transaction<'a> {
                 )
             })
             .collect();
+        // An import that finds the variable, in a function for example, changes with it.
+        if options.alias_imports {
+            let keys = imports.iter().map(|idx| bindings.idx_to_key(*idx));
+            references.extend(keys.filter(|key| is_valid_key(key)).map(Ranged::range));
+        }
         // With the reads that other definitions share, a read counts when one of the definitions
         // reaches it, from the module's def-use index. With the other assignments, so does a read
         // that an import of the name reaches when the import resolves to one of them, as
@@ -6190,11 +6535,6 @@ impl<'a> Transaction<'a> {
         // The reads that the shared definitions reach come first among those at one position.
         reads.sort_by_key(|(read, shared)| (read.range().start(), !shared));
         reads.dedup_by_key(|(read, _)| read.range().start());
-        let preference = FindPreference {
-            import_behavior: ImportBehavior::StopAtRenamedImports,
-            prefer_pyi: false,
-            ..Default::default()
-        };
         let mut walk = bindings.use_def();
         // A type read from a docstring, or a name in a string whose escapes or parts shift the
         // ranges of its names, is not a name in the source, so it is never a reference.
@@ -6205,12 +6545,10 @@ impl<'a> Transaction<'a> {
                     !bindings.in_docstring_type(read.range())
                         && !bindings.in_inexact_string(read.range())
                         && (*shared
-                            || self
-                                .find_export_for_read(&mut walk, handle, *read, preference)
-                                .is_some_and(|(def_handle, export)| {
-                                    def_handle.path() == handle.path()
-                                        && definition_ranges.contains(&export.location)
-                                }))
+                            || preferences.clone().any(|preference| {
+                                self.find_export_for_read(&mut walk, handle, *read, preference)
+                                    .is_some_and(is_local)
+                            }))
                 })
                 .map(|(read, _)| read.range()),
         );
@@ -6680,7 +7018,12 @@ trait RdepTransaction {
     fn module_info(&self, handle: &Handle) -> Option<Module>;
     fn transitive_rdeps(&self, handle: Handle) -> HashSet<Handle>;
     fn run_for_handles(&mut self, handles: &[Handle], require: Require) -> Result<(), Cancelled>;
-    fn canonical_reference_range(&self, handle: &Handle, range: TextRange) -> Option<TextRange>;
+    fn canonical_reference_range(
+        &self,
+        handle: &Handle,
+        range: TextRange,
+        takes_imports: bool,
+    ) -> Option<TextRange>;
     fn find_paired_definition(
         &self,
         sys_info: SysInfo,
@@ -6746,8 +7089,13 @@ impl<'a> RdepTransaction for Transaction<'a> {
         Ok(())
     }
 
-    fn canonical_reference_range(&self, handle: &Handle, range: TextRange) -> Option<TextRange> {
-        Transaction::canonical_reference_range(self, handle, range)
+    fn canonical_reference_range(
+        &self,
+        handle: &Handle,
+        range: TextRange,
+        takes_imports: bool,
+    ) -> Option<TextRange> {
+        Transaction::canonical_reference_range(self, handle, range, takes_imports)
     }
 
     fn find_paired_definition(
@@ -6829,8 +7177,14 @@ impl<'a> RdepTransaction for CancellableTransaction<'a> {
         self.run(handles, require, None)
     }
 
-    fn canonical_reference_range(&self, handle: &Handle, range: TextRange) -> Option<TextRange> {
-        self.as_ref().canonical_reference_range(handle, range)
+    fn canonical_reference_range(
+        &self,
+        handle: &Handle,
+        range: TextRange,
+        takes_imports: bool,
+    ) -> Option<TextRange> {
+        self.as_ref()
+            .canonical_reference_range(handle, range, takes_imports)
     }
 
     fn find_paired_definition(
@@ -7047,19 +7401,26 @@ fn process_candidate_handles_with_definition_impl<T: RdepTransaction, R>(
     Ok(results)
 }
 
-/// Normalize symbol identity in its defining module, without loading consumer bindings.
+/// Normalize symbol identity in its defining module, without loading consumer bindings, if the
+/// search includes the other assignments to the symbol.
 fn canonical_reference_definition_impl<T: RdepTransaction>(
     transaction: &mut T,
     sys_info: SysInfo,
     mut definition: TextRangeWithModule,
+    options: ReferenceOptions,
 ) -> Result<TextRangeWithModule, Cancelled> {
+    if !options.include_reassignments {
+        return Ok(definition);
+    }
     let handle = Handle::new(
         definition.module.name(),
         definition.module.path().dupe(),
         sys_info,
     );
     transaction.run_for_handles(slice::from_ref(&handle), Require::Everything)?;
-    if let Some(range) = transaction.canonical_reference_range(&handle, definition.range) {
+    if let Some(range) =
+        transaction.canonical_reference_range(&handle, definition.range, options.alias_imports)
+    {
         definition.range = range;
     }
     Ok(definition)
@@ -7092,17 +7453,15 @@ fn find_global_references_by_handle_impl<T: RdepTransaction>(
             interface => (definition, interface),
         };
     let requested_definition = definition.clone();
-    let definition = if options.include_reassignments {
-        canonical_reference_definition_impl(transaction, sys_info, definition)?
-    } else {
-        definition
-    };
+    let definition =
+        canonical_reference_definition_impl(transaction, sys_info, definition, options)?;
     let interface_definition = if let Some(requested_interface) = requested_interface {
-        let interface = if options.include_reassignments {
-            canonical_reference_definition_impl(transaction, sys_info, requested_interface.clone())?
-        } else {
-            requested_interface.clone()
-        };
+        let interface = canonical_reference_definition_impl(
+            transaction,
+            sys_info,
+            requested_interface.clone(),
+            options,
+        )?;
         Some((
             interface,
             requested_interface,

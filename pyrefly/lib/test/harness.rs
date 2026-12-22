@@ -22,6 +22,7 @@ use pyrefly_build::handle::Handle;
 use pyrefly_build::source_db::map_db::MapDatabase;
 use pyrefly_config::base::ClassDecoratorBehavior;
 use pyrefly_config::base::InferReturnTypes;
+use pyrefly_config::base::Preset;
 use pyrefly_config::base::UntypedDefBehavior;
 use pyrefly_config::config::ConfigFile;
 use pyrefly_config::error::ErrorDisplayConfig;
@@ -207,6 +208,7 @@ pub struct TestEnv {
     default_require_level: Require,
     extra_file_extensions: Vec<String>,
     replace_imports_with_any: Vec<String>,
+    preset: Option<Preset>,
     django_model_modules: Vec<ModuleName>,
     django_settings_module: Option<ModuleName>,
     /// The `Require` level passed to `run()` in `to_state()`. Controls whether
@@ -308,6 +310,7 @@ impl TestEnv {
             default_require_level: Require::Exports,
             extra_file_extensions: Vec::new(),
             replace_imports_with_any: Vec::new(),
+            preset: None,
             django_model_modules: Vec::new(),
             django_settings_module: None,
             run_require: Require::Everything,
@@ -817,6 +820,11 @@ impl TestEnv {
         self
     }
 
+    pub fn with_preset(mut self, preset: Preset) -> Self {
+        self.preset = Some(preset);
+        self
+    }
+
     pub fn with_django_settings_module(mut self, module: &str) -> Self {
         self.django_settings_module = Some(ModuleName::from_str(module));
         self
@@ -901,6 +909,7 @@ impl TestEnv {
         config.python_environment.interpreter_site_package_path = self.editable_path.clone();
         config.python_environment.interpreter_editable_path = self.editable_path.clone();
         config.search_path_from_args = self.search_path.clone();
+        config.root.preset = self.preset;
         config.root.check_unannotated_defs = Some(self.check_unannotated_defs);
         config.root.infer_return_types = Some(self.infer_return_types);
         config.root.class_decorator_behavior = Some(self.class_decorator_behavior);

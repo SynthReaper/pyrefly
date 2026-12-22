@@ -2739,7 +2739,7 @@ impl Server {
                             let response = match self
                                 .prepare_rename(&transaction, params.text_document_position_params)
                             {
-                                Ok(Ok(range)) => new_response(x.id, Ok(Some(range))),
+                                Ok(Ok((range, _))) => new_response(x.id, Ok(Some(range))),
                                 Ok(Err(RenameRefusal::NotRenamable)) => {
                                     new_response(x.id, Ok(None::<()>))
                                 }
@@ -2762,11 +2762,12 @@ impl Server {
                                 &transaction,
                                 params.text_document_position_params.clone(),
                             ) {
-                                Ok(Ok(_range)) => {
+                                Ok(Ok((_, import_behavior))) => {
                                     if let Err((reason, responder)) = self.rename(
                                         responder,
                                         &transaction,
                                         params,
+                                        import_behavior,
                                         telemetry_event.activity_key.clone(),
                                     ) {
                                         responder.ok(None::<()>);
@@ -6165,6 +6166,7 @@ impl Server {
         responder: Responder,
         transaction: &Transaction<'a>,
         params: RenameParams,
+        import_behavior: ImportBehavior,
         activity_key: Option<ActivityKey>,
     ) -> Result<(), (EmptyResponseReason, Responder)> {
         let uri = &params.text_document_position_params.text_document.uri;
@@ -6181,11 +6183,14 @@ impl Server {
                 uri: uri.clone(),
                 position: params.text_document_position_params.position,
                 find_preference: FindPreference {
-                    import_behavior: ImportBehavior::StopAtRenamedImports,
+                    import_behavior,
                     resolve_call_dunders: false,
                     ..Default::default()
                 },
-                options: ReferenceOptions::textual_only(true),
+                options: ReferenceOptions {
+                    alias_imports: true,
+                    ..ReferenceOptions::textual_only(true)
+                },
                 activity_key,
                 kind: ReferenceTaskKind::Interactive,
             },
@@ -6196,7 +6201,12 @@ impl Server {
                         uri,
                         ranges.into_map(|range| TextEdit {
                             range,
-                            new_text: new_name.clone(),
+                            // An empty range is the place for an alias in an import.
+                            new_text: if range.start == range.end {
+                                format!(" as {new_name}")
+                            } else {
+                                new_name.clone()
+                            },
                         }),
                     );
                 }
@@ -6212,7 +6222,8 @@ impl Server {
         &self,
         transaction: &Transaction<'_>,
         params: TextDocumentPositionParams,
-    ) -> Result<Result<PrepareRenameResult, RenameRefusal>, EmptyResponseReason> {
+    ) -> Result<Result<(PrepareRenameResult, ImportBehavior), RenameRefusal>, EmptyResponseReason>
+    {
         let uri = &params.text_document.uri;
         let handle = self.make_handle_if_enabled(uri, Some(RenameRequest::METHOD.as_str()))?;
         let info = transaction
@@ -6221,7 +6232,12 @@ impl Server {
         let position = self.from_lsp_position(uri, &info, params.position);
         Ok(transaction
             .prepare_rename(&handle, position)
-            .map(|range| PrepareRenameResult::Range(info.to_lsp_range(range))))
+            .map(|(range, import_behavior)| {
+                (
+                    PrepareRenameResult::Range(info.to_lsp_range(range)),
+                    import_behavior,
+                )
+            }))
     }
 
     fn signature_help(

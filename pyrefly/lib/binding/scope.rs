@@ -5657,6 +5657,7 @@ impl Scopes {
                 original.style,
                 StaticStyle::Anywhere(_)
                     | StaticStyle::SingleDef(_)
+                    | StaticStyle::MergeableImport
                     | StaticStyle::NestedGlobal { .. }
             ) =>
             {

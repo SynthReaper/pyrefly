@@ -993,7 +993,8 @@ impl Bindings {
     /// declaration of that parameter in the chain; the parameters of the `__new__` and `__init__`
     /// in one class body, because a call to the class passes its arguments to both; and the name
     /// in a `global` or `nonlocal` statement and each assignment to it, linked to the captured
-    /// definition. Retained only for IDE operations.
+    /// definition. An import, such as `import foo`, can be such an assignment and such a definition,
+    /// at the range of its key. Retained only for IDE operations.
     pub(crate) fn linked_definitions(&self) -> &SmallMap<TextRange, TextRange> {
         &self.linked_definitions
     }
@@ -3934,8 +3935,9 @@ impl<'a> BindingsBuilder<'a> {
             self.environment_definitions.insert(idx, suite);
         }
         if self.linked_definitions.is_some()
-            && let Key::Definition(definition) = self.table.get::<Key>().0.idx_to_key(idx)
-            && let Some(captured) = self.link_captured_definition(definition.range(), name)
+            && let key @ (Key::Definition(_) | Key::Import(_)) =
+                self.table.get::<Key>().0.idx_to_key(idx)
+            && let Some(captured) = self.link_captured_definition(key.range(), name)
             && let Some(captured_idx) = self
                 .table
                 .get::<Key>()
