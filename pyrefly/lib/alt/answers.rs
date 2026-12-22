@@ -38,6 +38,7 @@ use pyrefly_python::module::Module;
 use pyrefly_python::module_key::ModuleKey;
 use pyrefly_python::module_name::ModuleName;
 use pyrefly_python::module_path::ModulePath;
+use pyrefly_python::short_identifier::ShortIdentifier;
 use pyrefly_types::callable::Callable;
 use pyrefly_types::class::Class;
 use pyrefly_types::class::ClassDef;
@@ -85,6 +86,7 @@ use crate::alt::class::class_field::ClassField;
 use crate::alt::class::class_field::DataclassMember;
 use crate::alt::traits::Solve;
 use crate::binding::binding::AnyIdx;
+use crate::binding::binding::Binding;
 use crate::binding::binding::Exported;
 use crate::binding::binding::ImportAlias;
 use crate::binding::binding::Key;
@@ -1905,14 +1907,22 @@ impl Answers {
                 }
             }
             // Index bindings with external definitions: the keys of the main table, at their
-            // ranges, and the reads, at theirs. A key computed for reads is indexed by them.
+            // ranges, and the reads, at theirs. A key computed for reads is indexed by them. An
+            // `Anywhere` is at one of the definitions that it joins and can find another one, so it
+            // is not indexed if it is at the name in an import, which the import's own key indexes.
+            let is_import = |range: TextRange| {
+                let key = Key::Definition(ShortIdentifier::from_text_range(range));
+                let import = bindings.key_to_idx_hashed_opt(Hashed::new(&key));
+                import.is_some_and(|idx| {
+                    matches!(bindings.get(idx), Binding::Import(x) if matches!(x.alias, ImportAlias::NoAlias))
+                })
+            };
             let references = bindings
                 .keys::<Key>()
-                .filter(|idx| {
-                    !matches!(
-                        bindings.idx_to_key(*idx),
-                        Key::ComputedRead(_) | Key::PromotedRead(_)
-                    )
+                .filter(|idx| match bindings.idx_to_key(*idx) {
+                    Key::ComputedRead(_) | Key::PromotedRead(_) => false,
+                    Key::Anywhere(x) => !is_import(x.1),
+                    _ => true,
                 })
                 .map(|idx| (idx, bindings.idx_to_key(idx).range()))
                 .chain(

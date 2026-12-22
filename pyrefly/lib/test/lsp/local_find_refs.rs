@@ -1699,6 +1699,43 @@ References:
     );
 }
 
+// An import is a reference to the definition that it finds, also if another import of the same name
+// binds the variable too.
+#[test]
+fn references_to_a_name_that_two_modules_define() {
+    let definition = "def foo(): ...\n#   ^\n";
+    let main = "try:\n    from b import foo\nexcept ImportError:\n    from a import foo\nfoo()\n";
+    let report = get_batched_lsp_operations_report(
+        &[("a", definition), ("b", definition), ("main", main)],
+        get_global_test_report,
+    );
+    assert_eq!(
+        r#"
+# a.py
+1 | def foo(): ...
+        ^
+References:
+4 |     from a import foo
+                      ^^^
+
+
+# b.py
+1 | def foo(): ...
+        ^
+References:
+2 |     from b import foo
+                      ^^^
+5 | foo()
+    ^^^
+
+
+# main.py
+"#
+        .trim(),
+        report.trim(),
+    );
+}
+
 /// Each `@overload` of a function is a reference to the same symbol as its implementation.
 #[test]
 fn overloaded_function_references() {
