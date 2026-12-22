@@ -1466,6 +1466,7 @@ impl<'a> Transaction<'a> {
             stdlib: self.get_stdlib(handle),
             thread_state: ThreadState::new(config.recursion_limit_config()),
             answer_scope: AnswerScope::new(),
+            module_handles: RefCell::default(),
         }
     }
 
@@ -2834,6 +2835,7 @@ impl<'a> Transaction<'a> {
                 stdlib: self.get_stdlib(context),
                 thread_state: ThreadState::new(None),
                 answer_scope: AnswerScope::new(),
+                module_handles: RefCell::default(),
             };
             let v = Arc::new(Stdlib::new(
                 k.version(),
@@ -3585,6 +3587,12 @@ pub(crate) struct TransactionTypeEnv<'a> {
     stdlib: Arc<Stdlib>,
     thread_state: ThreadState,
     answer_scope: Box<AnswerScope>,
+    /// The handles `module_handle` has computed. A handle depends only on the module, the
+    /// importer and the configs of the transaction and its state, none of which change while the
+    /// env borrows the transaction: configs change only through `&mut Transaction`
+    /// (`invalidate_config`), and the transaction holds its state's read lock. A `RefCell`, so an
+    /// env is never shared across threads.
+    module_handles: RefCell<FxHashMap<ExactModuleKey, Handle>>,
 }
 
 impl<'a> TransactionTypeEnv<'a> {
@@ -3714,8 +3722,15 @@ impl TransactionTypeEnv<'_> {
     }
 
     /// The handle of `module`, as imported by the module of this env.
-    fn module_handle(&self, module: ModuleKey) -> Handle {
-        self.transaction.imported_handle(&self.handle, module)
+    pub(crate) fn module_handle(&self, module: ModuleKey) -> Handle {
+        if let Some(handle) = self.module_handles.borrow().get(&module.exact()) {
+            return handle.dupe();
+        }
+        let handle = self.transaction.imported_handle(&self.handle, module);
+        self.module_handles
+            .borrow_mut()
+            .insert(module.exact(), handle.dupe());
+        handle
     }
 }
 
