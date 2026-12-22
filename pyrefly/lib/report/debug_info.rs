@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -17,7 +18,6 @@ use pyrefly_util::prelude::SliceExt;
 use pyrefly_util::visit::VisitMut;
 use serde::Deserialize;
 use serde::Serialize;
-use starlark_map::small_map::SmallMap;
 
 use crate::alt::answers::AnswerEntry;
 use crate::alt::answers::AnswerTable;
@@ -69,11 +69,15 @@ pub(crate) fn debug_info(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct DebugInfo {
-    modules: SmallMap<ModuleName, Module>,
+    /// Keyed by the path of each module, in sorted order. Several files can have the same module
+    /// name: a `.py` file and its `.pyi`, or the files outside every search path, which are all
+    /// `__unknown__`.
+    modules: BTreeMap<String, Module>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Module {
+    name: ModuleName,
     bindings: Vec<Binding>,
     errors: Vec<Error>,
 }
@@ -155,8 +159,9 @@ impl DebugInfo {
                         &mut res
                     ));
                     (
-                        module_info.name(),
+                        module_info.path().to_string(),
                         Module {
+                            name: module_info.name(),
                             bindings: res,
                             // A module without diagnostics has no entry.
                             errors: errors_by_module
@@ -172,8 +177,39 @@ impl DebugInfo {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use dupe::Dupe;
+
     use super::*;
     use crate::test::util::TestEnv;
+
+    #[test]
+    fn test_debug_info_lists_every_file_of_a_module_name() {
+        let mut env = TestEnv::new();
+        env.add_with_path("foo", "foo.py", "x = 1\n");
+        env.add_with_path("foo", "foo.pyi", "x: int\n");
+        let sys_info = env.sys_info();
+        let (state, _) = env.to_state();
+        let handle = |path: &str| {
+            Handle::new(
+                ModuleName::from_str("foo"),
+                ModulePath::memory(PathBuf::from(path)),
+                sys_info.dupe(),
+            )
+        };
+        let (source, stub) = (handle("foo.py"), handle("foo.pyi"));
+        let transaction = state.transaction();
+        let forward = debug_info(&transaction, &[source.dupe(), stub.dupe()], false);
+        let backward = debug_info(&transaction, &[stub, source], false);
+        assert_eq!(forward, backward);
+        for path in ["in-memory foo.py", "in-memory foo.pyi"] {
+            assert!(
+                forward.contains(&format!("\"{path}\"")),
+                "debug info should list `{path}`:\n{forward}"
+            );
+        }
+    }
 
     #[test]
     fn test_debug_info_includes_parse_errors() {
