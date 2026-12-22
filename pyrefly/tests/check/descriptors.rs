@@ -2493,3 +2493,87 @@ from foo import C
 v = C().d  # E: Missing argument `extra` in function `foo.D.__get__`  # E: Expected a callable, got `int`
 "#,
 );
+
+testcase!(
+    bug = "A descriptor on a metaclass should get the class, not the metaclass, as `instance`",
+    test_metaclass_descriptor_get_receives_class,
+    r#"
+from typing import ClassVar, Generic, TypeVar, assert_type
+
+M = TypeVar("M", bound="Model")
+
+class Manager(Generic[M]): ...
+
+class DefaultManager:
+    def __get__(self, instance: type[M], owner: type["ModelBase"]) -> Manager[M]: ...
+
+class ModelBase(type):
+    objects: ClassVar[DefaultManager]
+
+class Model(metaclass=ModelBase): ...
+
+class Article(Model): ...
+
+assert_type(Article.objects, Manager[Article])  # E: assert_type(Manager[Unknown], Manager[Article]) failed  # E: Argument `ModelBase` is not assignable to parameter `instance` with type `type[@_]` in function `DefaultManager.__get__`
+    "#,
+);
+
+testcase!(
+    bug = "A descriptor on a metaclass should get the class, not the metaclass, as `instance`",
+    test_metaclass_descriptor_set_receives_class,
+    r#"
+class Field:
+    def __get__(self, instance: type["Model"], owner: type["ModelBase"]) -> int: ...
+    def __set__(self, instance: type["Model"], value: int) -> None: ...
+
+class ModelBase(type):
+    field = Field()
+
+class Model(metaclass=ModelBase): ...
+
+Model.field = 1  # E: Argument `ModelBase` is not assignable to parameter `instance` with type `type[Model]` in function `Field.__set__`
+Model.field = "x"  # E: Argument `ModelBase` is not assignable to parameter `instance` with type `type[Model]` in function `Field.__set__`  # E: Argument `Literal['x']` is not assignable to parameter `value` with type `int` in function `Field.__set__`
+    "#,
+);
+
+testcase!(
+    test_metaclass_descriptor_receives_class_as_metaclass_instance,
+    r#"
+from typing import assert_type, overload
+
+class MetaField:
+    def __get__(self, instance: "Meta", owner: type["Meta"]) -> int: ...
+    def __set__(self, instance: "Meta", value: int) -> None: ...
+
+class Meta(type):
+    meta_field = MetaField()
+
+class Field:
+    @overload
+    def __get__(self, instance: None, owner: type["C"]) -> "Field": ...
+    @overload
+    def __get__(self, instance: "C", owner: type["C"]) -> int: ...
+    def __get__(self, instance: "C | None", owner: type["C"]) -> "Field | int": ...
+    def __set__(self, instance: "C", value: int) -> None: ...
+
+class C(metaclass=Meta):
+    field = Field()
+
+    @classmethod
+    def from_cls(cls) -> None:
+        assert_type(cls.meta_field, int)
+
+    def from_type_of_self(self) -> None:
+        assert_type(type(self).meta_field, int)
+
+def from_type_var[T: C](cls: type[T]) -> None:
+    assert_type(cls.meta_field, int)
+    cls.meta_field = 1
+
+assert_type(C.meta_field, int)
+C.meta_field = 1
+assert_type(C.field, Field)
+assert_type(C().field, int)
+C().field = 1
+    "#,
+);
