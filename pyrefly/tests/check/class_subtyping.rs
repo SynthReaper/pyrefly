@@ -101,7 +101,6 @@ def f(x: Meta):
 );
 
 testcase!(
-    bug = "`type[Self]` and `type[T]` are instances of the metaclass of the class or bound",
     test_self_and_type_var_class_objects_are_metaclass_instances,
     r#"
 from typing import Any
@@ -110,16 +109,16 @@ class OtherMeta(type): pass
 class C(metaclass=Meta):
     @classmethod
     def from_cls(cls) -> Meta:
-        return cls  # E: Returned type `type[Self@C]` is not assignable to declared return type `Meta`
+        return cls
     def from_type_of_self(self) -> Meta:
-        return type(self)  # E: Returned type `type[Self@C]` is not assignable to declared return type `Meta`
+        return type(self)
 class D(metaclass=Meta): pass
 
 def from_bound[T: C](cls: type[T]) -> Meta:
-    return cls  # E: Returned type `type[T]` is not assignable to declared return type `Meta`
+    return cls
 
 def from_constraints[T: (C, D)](cls: type[T]) -> Meta:
-    return cls  # E: Returned type `type[T]` is not assignable to declared return type `Meta`
+    return cls
 
 def from_bound_other_metaclass[T: C](cls: type[T]) -> OtherMeta:
     return cls  # E: Returned type `type[T]` is not assignable to declared return type `OtherMeta`

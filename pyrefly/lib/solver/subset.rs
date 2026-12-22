@@ -3611,6 +3611,36 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
                     SubsetError::Other,
                 )
             }
+            (Type::Type(inner), Type::ClassType(want))
+                if let Type::SelfType(got_cls) = &**inner
+                    && self.type_order.has_metaclass(got_cls.class_object(), want) =>
+            {
+                Ok(())
+            }
+            (Type::Type(inner), want @ Type::ClassType(_))
+                if let Type::Quantified(q) = &**inner
+                    && let Restriction::Bound(bound) = q.restriction(&type_order)
+                    && self
+                        .with_snapshot(&want.collect_maybe_placeholder_vars(), |me| {
+                            me.is_subset_eq(&Type::type_of(bound.clone()), want)
+                        })
+                        .is_ok() =>
+            {
+                Ok(())
+            }
+            (Type::Type(inner), want @ Type::ClassType(_))
+                if let Type::Quantified(q) = &**inner
+                    && let Restriction::Constraints(constraints) = q.restriction(&type_order)
+                    && self
+                        .with_snapshot(&want.collect_maybe_placeholder_vars(), |me| {
+                            all(constraints.iter(), |constraint| {
+                                me.is_subset_eq(&Type::type_of(constraint.clone()), want)
+                            })
+                        })
+                        .is_ok() =>
+            {
+                Ok(())
+            }
             (Type::Type(inner), Type::ClassDef(_)) if inner.is_any() => Ok(()),
             (Type::ClassType(cls), want @ Type::Tuple(_))
                 if let Some(got) = self.type_order.as_tuple_type(cls) =>
