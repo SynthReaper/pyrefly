@@ -3366,3 +3366,89 @@ fn test_library_all_errors_reported_once() {
     transaction.run(&[mylib], Require::Errors, None);
     check(&transaction, true);
 }
+
+#[test]
+fn test_bundled_third_party_stub_uses_importer_environment() {
+    let temp_dir = TempDir::new().unwrap();
+    let root = temp_dir.path();
+
+    for (app, env, field, field_type) in [
+        ("app_a", "env_a", "tag_a", "int"),
+        ("app_b", "env_b", "tag_b", "str"),
+    ] {
+        let app_dir = root.join(app);
+        let env_dir = root.join(env);
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(env_dir.join("sklearn")).unwrap();
+        fs::create_dir_all(env_dir.join("numpy")).unwrap();
+        fs::create_dir_all(env_dir.join("docker/transport")).unwrap();
+        fs::create_dir_all(env_dir.join("requests")).unwrap();
+        fs::create_dir_all(env_dir.join("urllib3")).unwrap();
+
+        fs::write(
+            app_dir.join(ConfigFile::PYREFLY_FILE_NAME),
+            format!(
+                "python-version = '3.12'\nsite-packages-path = ['../{env}']\nskip-interpreter-query = true\n[errors]\nuntyped-import = false\n"
+            ),
+        )
+        .unwrap();
+
+        fs::write(env_dir.join("sklearn/__init__.py"), "").unwrap();
+        fs::write(env_dir.join("sklearn/dummy.py"), "").unwrap();
+
+        fs::write(env_dir.join("numpy/py.typed"), "").unwrap();
+        fs::write(
+            env_dir.join("numpy/__init__.pyi"),
+            format!("class ndarray:\n    {field}: {field_type}\n"),
+        )
+        .unwrap();
+        fs::write(env_dir.join("numpy/random.pyi"), "class RandomState: ...\n").unwrap();
+
+        fs::write(env_dir.join("docker/__init__.py"), "").unwrap();
+        fs::write(env_dir.join("docker/transport/__init__.py"), "").unwrap();
+        fs::write(env_dir.join("docker/transport/basehttpadapter.py"), "").unwrap();
+
+        fs::write(env_dir.join("requests/__init__.py"), "").unwrap();
+        fs::write(env_dir.join("requests/adapters.py"), "").unwrap();
+
+        fs::write(env_dir.join("urllib3/py.typed"), "").unwrap();
+        fs::write(env_dir.join("urllib3/__init__.pyi"), "").unwrap();
+        fs::write(
+            env_dir.join("urllib3/connectionpool.pyi"),
+            format!("class HTTPConnectionPool:\n    {field}: {field_type}\n"),
+        )
+        .unwrap();
+
+        fs::write(
+            app_dir.join("main.py"),
+            format!(
+                "from typing import assert_type\n\
+                 from docker.transport.basehttpadapter import BaseHTTPAdapter\n\
+                 from numpy import ndarray\n\
+                 from sklearn.dummy import DummyClassifier\n\
+                 from urllib3.connectionpool import HTTPConnectionPool\n\
+                 \n\
+                 arr = DummyClassifier().predict(None)\n\
+                 assert_type(arr, ndarray)\n\
+                 assert_type(arr.{field}, {field_type})\n\
+                 \n\
+                 pool = BaseHTTPAdapter().get_connection_with_tls_context(None, None)\n\
+                 assert_type(pool, HTTPConnectionPool)\n\
+                 assert_type(pool.{field}, {field_type})\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    let state = State::new(default_config_finder(None), TEST_THREAD_COUNT);
+    let main_a =
+        handle_from_module_path(&state, ModulePath::filesystem(root.join("app_a/main.py")));
+    let main_b =
+        handle_from_module_path(&state, ModulePath::filesystem(root.join("app_b/main.py")));
+    let mut transaction = state.new_transaction(Require::Exports, None);
+    transaction.run(&[main_a.dupe(), main_b.dupe()], Require::Everything, None);
+    let errors = transaction
+        .get_errors([&main_a, &main_b])
+        .collect_display_errors();
+    assert!(errors.is_empty(), "expected no errors, got {errors:?}");
+}

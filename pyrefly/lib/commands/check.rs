@@ -4633,4 +4633,75 @@ def go(w: Widget) -> int:
         let s = upsell_string(SynthesizedPresetReason::UserOverride);
         assert!(s.is_empty(), "expected no upsell, got {s:?}");
     }
+
+    #[test]
+    fn check_single_file_resolves_imports_inside_bundled_third_party_stubs() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        let pkg_dir = root.join("pkg");
+        let site_packages = root.join("sp");
+        fs::create_dir_all(&pkg_dir).unwrap();
+        fs::create_dir_all(site_packages.join("sklearn")).unwrap();
+        fs::create_dir_all(site_packages.join("numpy")).unwrap();
+
+        fs::write(
+            root.join(ConfigFile::PYPROJECT_FILE_NAME),
+            "[tool.pyrefly]\n\
+             python-version = \"3.12\"\n\
+             project-includes = [\"pkg\"]\n\
+             site-packages-path = [\"sp\"]\n\
+             skip-interpreter-query = true\n\
+             [tool.pyrefly.errors]\n\
+             untyped-import = false\n",
+        )
+        .unwrap();
+        fs::write(site_packages.join("sklearn/__init__.py"), "").unwrap();
+        fs::write(site_packages.join("sklearn/dummy.py"), "").unwrap();
+        fs::write(site_packages.join("numpy/py.typed"), "").unwrap();
+        fs::write(
+            site_packages.join("numpy/__init__.pyi"),
+            "class ndarray: ...\n",
+        )
+        .unwrap();
+        fs::write(
+            site_packages.join("numpy/random.pyi"),
+            "class RandomState: ...\n",
+        )
+        .unwrap();
+
+        let repro = pkg_dir.join("repro.py");
+        fs::write(
+            &repro,
+            "from typing import assert_type\n\
+             from numpy import ndarray\n\
+             from sklearn.dummy import DummyClassifier\n\
+             \n\
+             assert_type(DummyClassifier().predict(None), ndarray)\n",
+        )
+        .unwrap();
+
+        let full_args =
+            FullCheckArgs::try_parse_from(["check", "--summary=none", repro.to_str().unwrap()])
+                .unwrap();
+        let (files_to_check, config_finder, upsell) = full_args
+            .files
+            .resolve(full_args.config_override, None)
+            .unwrap();
+        let (status, check_result) = full_args
+            .args
+            .run_once(
+                "test",
+                files_to_check,
+                config_finder,
+                upsell,
+                ThreadCount::Inline,
+            )
+            .unwrap();
+        assert!(
+            matches!(status, CommandExitStatus::Success),
+            "expected single-file check to succeed, got {status:?} with {} errors",
+            check_result.error_count
+        );
+        assert_eq!(check_result.error_count, 0);
+    }
 }
