@@ -359,7 +359,11 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
             return first.clone();
         }
         if overload_table.is_ambiguous() {
-            return match self.disambiguate_overload_results(&per_row) {
+            let vars: Vec<Var> = per_row
+                .iter()
+                .flat_map(Type::collect_maybe_placeholder_vars)
+                .collect();
+            return match self.disambiguate_overload_results(&per_row, &vars) {
                 Some(index) => per_row[index].clone(),
                 None => self.heap.mk_any_implicit(),
             };
@@ -1236,6 +1240,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                     .iter()
                     .map(|o| o.res.clone())
                     .collect::<Vec<_>>(),
+                &placeholder_vars,
             );
             if let Some(idx) = selected_overload {
                 let overload = matched_overloads
@@ -1282,28 +1287,39 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         }
     }
 
-    fn disambiguate_overload_results(&self, results: &[Type]) -> Option<usize> {
+    /// `vars` are the vars that `results` share with code outside the overloads.
+    fn disambiguate_overload_results(&self, results: &[Type], vars: &[Var]) -> Option<usize> {
+        if results.len() == 1 {
+            return Some(0); // avoid making `vars` opaque when there is nothing to compare
+        }
         // Step 6: does there exist a return type that is consistent with all materializations of
         // every other return type? If so, use this return type. Else, return Any.
         //
         // We check materializations so that we end up with the most "general" return type. E.g.,
         // if the candidates are `A[None]` and `A[Any]`, we want to select `A[Any]`.
         //
-        // First, find a candidate return type.
-        let mut candidate = 0;
-        for (i, result) in results.iter().enumerate().skip(1) {
-            if !self.is_consistent(&result.materialize(self), &results[candidate]) {
-                candidate = i;
-            }
-        }
-        // We've already checked every return type after the candidate.
-        // Check every return type before the candidate.
-        for result in results.iter().take(candidate) {
-            if !self.is_consistent(&result.materialize(self), &results[candidate]) {
-                return None;
-            }
-        }
-        Some(candidate)
+        // That several overloads match is no evidence for the type of an unsolved var, so these
+        // checks must not solve `vars`. E.g., indexing an empty list with `Any` has the candidates
+        // `T` and `list[T]`, and solving `T` to make them consistent would infer a list that
+        // contains itself.
+        self.solver()
+            .with_opaque_vars(vars, self.module().key(), || {
+                // First, find a candidate return type.
+                let mut candidate = 0;
+                for (i, result) in results.iter().enumerate().skip(1) {
+                    if !self.is_consistent(&result.materialize(self), &results[candidate]) {
+                        candidate = i;
+                    }
+                }
+                // We've already checked every return type after the candidate.
+                // Check every return type before the candidate.
+                for result in results.iter().take(candidate) {
+                    if !self.is_consistent(&result.materialize(self), &results[candidate]) {
+                        return None;
+                    }
+                }
+                Some(candidate)
+            })
     }
 
     /// Collect placeholder vars from self_obj and Type-valued arguments.

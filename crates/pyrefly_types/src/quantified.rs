@@ -563,6 +563,12 @@ impl Quantified {
         self
     }
 
+    /// A different quantified with the kind, restriction and default of this one.
+    pub fn with_anchor(mut self, anchor: AnchorIndex) -> Self {
+        self.identity.anchor = anchor;
+        self
+    }
+
     pub fn type_var(
         name: Name,
         identity: QuantifiedIdentity,

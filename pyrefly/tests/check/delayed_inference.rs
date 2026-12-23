@@ -838,6 +838,143 @@ assert_type(d, dict[str, int])
     "#,
 );
 
+// An index of unknown type matches both the `int` and the `slice` overload of
+// `list.__getitem__`, which return `T` and `list[T]`. The result is `Any`, as it is for a list
+// whose element type is known, and the call does not solve `T`.
+testcase!(
+    test_empty_list_with_unknown_index,
+    r#"
+from typing import Any, assert_type
+
+def test(q, r: Any, known: list[int]):
+    assert_type(known[q], Any)
+    assert_type([][q], Any)
+
+    foo = []
+    assert_type(foo[q], Any)
+    assert_type(foo, list[Any])
+
+    bar = [[]]
+    bar[q].append(1)
+    bar[q].append("")
+    assert_type(bar, list[list[Any]])
+
+    baz = [[] for _ in range(3)]
+    baz[r].append(1)
+    assert_type(baz, list[list[Any]])
+
+    qux = [[]]
+    qux[q][q] = 1
+    assert_type(qux, list[list[Any]])
+    "#,
+);
+
+// `dict.get` has overloads that return `V | None`, `V`, and `V | T`. Choosing between them must not
+// solve `V`.
+testcase!(
+    test_empty_dict_get_with_unknown_default,
+    r#"
+from typing import Any, assert_type
+
+def test(q):
+    foo = {}
+    foo.get("a", q).bar
+    assert_type(foo, dict[str, Any])
+    "#,
+);
+
+testcase!(
+    test_ambiguous_overload_does_not_solve_type_argument,
+    r#"
+from typing import Any, Callable, assert_type, overload
+
+class Foo[T]:
+    @overload
+    def foo(self, x: int) -> T: ...
+    @overload
+    def foo(self, x: str) -> int: ...
+    def foo(self, x) -> Any: ...
+
+    @overload
+    def bar(self, x: int) -> list[T]: ...
+    @overload
+    def bar(self, x: str) -> list[list[T]]: ...
+    def bar(self, x) -> Any: ...
+
+    def baz(self, x: T) -> None: ...
+
+def apply[A, B](f: Callable[[A], B], x: A) -> B: ...
+
+def test(q):
+    x = Foo()
+    assert_type(x.foo(q), Any)
+    x.baz("")
+    assert_type(x, Foo[Any])
+
+    # `apply` chooses between the overloads of `bar` once it has solved `A`.
+    y = Foo()
+    apply(y.bar, q)
+    assert_type(y, Foo[Any])
+    "#,
+);
+
+// Two type parameters that are both unsolved can still be solved to different types, so the return
+// types of the overloads are not the same, and the call does not make the type parameters the same.
+testcase!(
+    test_ambiguous_overload_keeps_type_arguments_apart,
+    r#"
+from typing import Any, assert_type, overload
+
+class Foo[K, V]:
+    @overload
+    def foo(self, x: int) -> list[K]: ...
+    @overload
+    def foo(self, x: str) -> list[V]: ...
+    def foo(self, x) -> Any: ...
+
+    def bar(self, k: K, v: V) -> None: ...
+
+def test(q):
+    x = Foo()
+    x.foo(q).append(1)
+    assert_type(x, Foo[Any, Any])
+
+    y = Foo()
+    (y.foo(q), y.bar(1, ""))
+    assert_type(y, Foo[int, str])
+    "#,
+);
+
+// These overloads have the same return type whatever `T` is, so the result is not `Any`, and using
+// it solves `T`.
+testcase!(
+    test_overloads_with_same_unsolved_return_type,
+    r#"
+from typing import Any, assert_type, overload
+
+@overload
+def foo[T](x: int, y: list[T]) -> list[T]: ...
+@overload
+def foo[T](x: str, y: list[T]) -> list[T]: ...
+def foo(x, y) -> Any: ...
+
+@overload
+def bar[T](x: int) -> list[T]: ...
+@overload
+def bar[T](x: str) -> list[T]: ...
+def bar(x) -> Any: ...
+
+def test(q):
+    x = []
+    foo(q, x).append(1)
+    assert_type(x, list[int])
+
+    y = bar(q)
+    y.append(1)
+    assert_type(y, list[int])
+    "#,
+);
+
 testcase!(
     test_container_literal_no_implicit_any,
     TestEnv::new().enable_implicit_any_error(),

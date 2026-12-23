@@ -1149,6 +1149,43 @@ def check(two: Int[2], i: int, three_seven: tuple[Int[3], Int[7]],
 "#,
 );
 
+// `N` and `M` are both unsolved but can be solved to different sizes, so the overloads do not have
+// the same return type, and using the result must not solve `N`.
+testcase!(
+    test_ambiguous_overload_keeps_unsolved_dimensions_apart,
+    shaped_env(),
+    r#"
+from typing import Any, assert_type, overload
+from shape_extensions import Int, IntVar
+
+class Foo[N: IntVar]: ...
+
+class Bar[N: IntVar, M: IntVar]:
+    @overload
+    def foo(self, x: int) -> Foo[N]: ...
+    @overload
+    def foo(self, x: str) -> Foo[M]: ...
+    def foo(self, x) -> Any: ...
+
+    @overload
+    def bar(self, x: int) -> tuple[Foo[N], Int[N + 1]]: ...
+    @overload
+    def bar(self, x: str) -> tuple[Foo[N], Int[M + 1]]: ...
+    def bar(self, x) -> Any: ...
+
+def baz(x: Foo[5]) -> None: ...
+
+def test(q):
+    x = Bar()
+    baz(x.foo(q))
+    assert_type(x, Bar[int, int])
+
+    y = Bar()
+    baz(y.bar(q)[0])
+    assert_type(y, Bar[int, int])
+"#,
+);
+
 // The second arm would match with N = 2, but its arithmetic is checked before
 // the bare N binds. Deferring while picking an arm would require tracking which
 // pending checks belong to each candidate so a provisional match cannot hide a

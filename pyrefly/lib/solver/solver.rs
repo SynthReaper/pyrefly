@@ -21,6 +21,7 @@ use itertools::Either;
 use itertools::Itertools;
 use pyrefly_config::base::ClassDecoratorBehavior;
 use pyrefly_config::error_kind::ErrorKind;
+use pyrefly_python::module_key::ModuleKey;
 use pyrefly_types::callable::Callable;
 use pyrefly_types::callable::Param;
 use pyrefly_types::callable::ParamList;
@@ -38,7 +39,10 @@ use pyrefly_types::function::Function;
 use pyrefly_types::heap::TypeHeap;
 use pyrefly_types::literal::LitStyle;
 use pyrefly_types::module::ModuleType;
+use pyrefly_types::quantified::AnchorIndex;
 use pyrefly_types::quantified::Quantified;
+use pyrefly_types::quantified::QuantifiedAnchor;
+use pyrefly_types::quantified::QuantifiedIdentity;
 use pyrefly_types::quantified::QuantifiedKind;
 use pyrefly_types::quantified::QuantifiedOrigin;
 use pyrefly_types::shaped_array::IntTuple;
@@ -49,6 +53,7 @@ use pyrefly_types::simplify::unions_with_literals;
 use pyrefly_types::special_form::SpecialForm;
 use pyrefly_types::tuple::Tuple;
 use pyrefly_types::type_level_dsl::ShapeDslDiagnostic;
+use pyrefly_types::type_var::PreInferenceVariance;
 use pyrefly_types::type_var::Restriction;
 use pyrefly_types::type_var::ShapeExtensionRestriction;
 use pyrefly_types::types::AnyStyle;
@@ -1246,6 +1251,47 @@ impl Solver {
                 .collect(),
         )
         .expect("a nonempty overload table produces at least one result")
+    }
+
+    /// Run `f` with each unsolved var in `vars` standing for a type parameter of its own. A subset
+    /// check in `f` succeeds only if it would succeed whatever the vars are later solved to, and it
+    /// cannot solve them.
+    pub(crate) fn with_opaque_vars<T>(
+        &self,
+        vars: &[Var],
+        module: ModuleKey,
+        f: impl FnOnce() -> T,
+    ) -> T {
+        if vars.is_empty() {
+            return f(); // avoid acquiring locks
+        }
+        let snapshot = self.snapshot_exact_vars(vars);
+        {
+            let variables = self.variables.lock();
+            // Count down, because other quantifieds without a definition count up from zero.
+            for (var, index) in vars.iter().zip((0..=u32::MAX).rev()) {
+                let anchor = AnchorIndex::new(QuantifiedAnchor::None, index);
+                let mut variable = variables.get_mut(*var);
+                let opaque = match &*variable {
+                    Variable::Answer { .. } => continue,
+                    Variable::Quantified { quantified, .. }
+                    | Variable::PartialQuantified(quantified) => {
+                        quantified.clone().with_anchor(anchor)
+                    }
+                    Variable::PartialContained(_) | Variable::Unwrap(_) | Variable::Recursive => {
+                        Quantified::type_var(
+                            Name::new_static("T"),
+                            QuantifiedIdentity::new(module, anchor, QuantifiedOrigin::synthetic()),
+                            PreInferenceVariance::Invariant,
+                        )
+                    }
+                };
+                *variable = Variable::answer(self.heap.mk_quantified(opaque));
+            }
+        }
+        let result = f();
+        self.restore_vars(snapshot);
+        result
     }
 
     /// Finish the type returned from a function call.
