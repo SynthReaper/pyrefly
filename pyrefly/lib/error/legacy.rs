@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+use std::collections::BTreeMap;
 use std::io;
 use std::io::Write;
 use std::path::Path;
@@ -138,6 +139,42 @@ impl LegacyError {
 
     pub(crate) fn is_baselined(&self) -> bool {
         self.baselined == Some(true)
+    }
+}
+
+/// How many errors of one kind ignore comments suppress in one file.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct SuppressedCount {
+    path: String,
+    /// The kebab-case name of the error kind.
+    name: &'static str,
+    count: usize,
+}
+
+impl SuppressedCount {
+    /// Count the error-severity diagnostics in `suppressed` by file and error kind, in order.
+    pub(crate) fn from_suppressed(
+        relative_to: &Path,
+        suppressed: &[impl ReportedError],
+    ) -> Vec<Self> {
+        let mut counts = BTreeMap::new();
+        for reported in suppressed {
+            if reported.severity() == Severity::Error {
+                let error = reported.error();
+                let (_, count) = counts
+                    .entry((error.path(), error.error_kind().to_name()))
+                    .or_insert((error, 0));
+                *count += 1;
+            }
+        }
+        counts
+            .into_iter()
+            .map(|((_, name), (error, count))| Self {
+                path: relative_path(relative_to, error),
+                name,
+                count,
+            })
+            .collect()
     }
 }
 

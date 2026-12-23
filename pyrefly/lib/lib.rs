@@ -98,6 +98,7 @@ pub mod library {
                 pub use crate::commands::util;
                 pub use crate::error::error::SerializableError;
                 pub use crate::error::legacy::LegacyError;
+                pub use crate::error::legacy::SuppressedCount;
                 pub use crate::lsp::non_wasm::code_lens::OverrideCodeLensRequest;
                 pub use crate::lsp::non_wasm::code_lens::OverrideCodeLensTargets;
                 pub use crate::lsp::non_wasm::connection::Connection;

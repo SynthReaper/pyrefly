@@ -21,6 +21,8 @@ use pyrefly_config::error::ErrorDisplayConfig;
 use pyrefly_config::error_kind::ErrorKind;
 use pyrefly_config::error_kind::Severity;
 use pyrefly_config::finder::ConfigFinder;
+use pyrefly_python::module_name::ModuleName;
+use pyrefly_python::module_path::ModulePath;
 use pyrefly_python::sys_info::PythonPlatform;
 use pyrefly_python::sys_info::PythonVersion;
 use pyrefly_python::sys_info::SysInfo;
@@ -30,13 +32,16 @@ use pyrefly_util::fs_anyhow;
 use pyrefly_util::thread_pool::ThreadCount;
 use regex::Regex;
 use ruff_text_size::Ranged;
+use ruff_text_size::TextSize;
 use serde::Deserialize;
+use serde::Serialize;
 use tracing::info;
 
 use crate::commands::util::CommandExitStatus;
 use crate::error::error::Error;
 use crate::error::legacy::LegacyError;
 use crate::error::legacy::LegacyErrors;
+use crate::error::legacy::SuppressedCount;
 use crate::report;
 use crate::state::require::Require;
 use crate::state::state::State;
@@ -102,6 +107,11 @@ pub struct BuckCheckArgs {
     /// Pysa report.
     #[arg(long)]
     include_suppressed: bool,
+
+    /// Also write `suppressed_counts`: how many errors of each kind ignore comments
+    /// suppress in each file.
+    #[arg(long)]
+    report_suppressed_counts: bool,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -126,16 +136,35 @@ struct TypeCheckOptions<'a> {
     report_pysa: Option<&'a Path>,
     report_pysa_format: report::pysa::PysaFormat,
     progress_bar_style: ProgressBarStyle,
-    include_suppressed: bool,
 }
 
-/// The diagnostics found by `compute_errors`, each list sorted by location.
+/// The diagnostics found by `compute_errors`.
 struct BuckCheckErrors {
     /// Type errors, directives, and the unused-ignore diagnostics that cleanup
-    /// tooling consumes.
+    /// tooling consumes, sorted by location.
     reported: Vec<Error>,
-    /// Errors that ignore comments suppress. Empty unless `include_suppressed` is set.
+    /// Errors that ignore comments suppress, in no particular order.
     suppressed: Vec<Error>,
+}
+
+/// The JSON that `buck-check` writes.
+#[derive(Serialize)]
+struct BuckCheckOutput {
+    #[serde(flatten)]
+    errors: LegacyErrors,
+    /// Kept apart from `errors`, whose readers treat every row as a type error.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suppressed_counts: Option<Vec<SuppressedCount>>,
+}
+
+/// The key that sorts errors by location.
+fn location(e: &Error) -> (ModuleName, ModulePath, TextSize, TextSize) {
+    (
+        e.module().name(),
+        e.path().dupe(),
+        e.range().start(),
+        e.range().end(),
+    )
 }
 
 fn compute_errors(
@@ -229,14 +258,6 @@ fn compute_errors(
     output_errors.extend(collected.directives);
     output_errors.extend(unused.ordinary);
     output_errors.extend(unused.hints);
-    let location = |e: &Error| {
-        (
-            e.module().name(),
-            e.path().dupe(),
-            e.range().start(),
-            e.range().end(),
-        )
-    };
     output_errors.sort_by_cached_key(location);
 
     if let Some(pysa_reporter) = transaction.as_mut().take_pysa_reporter() {
@@ -254,43 +275,50 @@ fn compute_errors(
     output_errors.extend(unused.disabled);
     output_errors.sort_by_cached_key(location);
 
-    let mut suppressed = if options.include_suppressed {
-        collected.suppressed
-    } else {
-        Vec::new()
-    };
-    suppressed.sort_by_cached_key(location);
-
     Ok(BuckCheckErrors {
         reported: output_errors,
-        suppressed,
+        suppressed: collected.suppressed,
     })
 }
 
-fn write_output_to_file(path: &Path, legacy_errors: &LegacyErrors) -> anyhow::Result<()> {
-    let output_bytes = serde_json::to_vec(legacy_errors)
-        .with_context(|| "failed to serialize JSON value to bytes")?;
+fn write_output_to_file(path: &Path, output: &BuckCheckOutput) -> anyhow::Result<()> {
+    let output_bytes =
+        serde_json::to_vec(output).with_context(|| "failed to serialize JSON value to bytes")?;
     fs_anyhow::write(path, &output_bytes)
 }
 
-fn write_output_to_stdout(legacy_errors: &LegacyErrors) -> anyhow::Result<()> {
-    let contents = serde_json::to_string_pretty(legacy_errors)?;
+fn write_output_to_stdout(output: &BuckCheckOutput) -> anyhow::Result<()> {
+    let contents = serde_json::to_string_pretty(output)?;
     println!("{contents}");
     Ok(())
 }
 
-fn write_output(errors: &[Error], suppressed: &[Error], path: Option<&Path>) -> anyhow::Result<()> {
+fn write_output(
+    errors: &[Error],
+    mut suppressed: Vec<Error>,
+    include_suppressed: bool,
+    report_suppressed_counts: bool,
+    path: Option<&Path>,
+) -> anyhow::Result<()> {
     let relative_to = PathBuf::new();
     let mut legacy_errors = LegacyErrors::from_errors(&relative_to, errors);
-    legacy_errors.errors.extend(
-        suppressed
-            .iter()
-            .map(|e| LegacyError::from_error(&relative_to, e).into_suppressed()),
-    );
+    if include_suppressed {
+        suppressed.sort_by_cached_key(location);
+        legacy_errors.errors.extend(
+            suppressed
+                .iter()
+                .map(|e| LegacyError::from_error(&relative_to, e).into_suppressed()),
+        );
+    }
+    let output = BuckCheckOutput {
+        errors: legacy_errors,
+        suppressed_counts: report_suppressed_counts
+            .then(|| SuppressedCount::from_suppressed(&relative_to, &suppressed)),
+    };
     if let Some(path) = path {
-        write_output_to_file(path, &legacy_errors)
+        write_output_to_file(path, &output)
     } else {
-        write_output_to_stdout(&legacy_errors)
+        write_output_to_stdout(&output)
     }
 }
 
@@ -362,7 +390,6 @@ impl BuckCheckArgs {
                 report_pysa: self.report_pysa.as_deref(),
                 report_pysa_format: self.report_pysa_format,
                 progress_bar_style: self.progress_bar_style(),
-                include_suppressed: self.include_suppressed,
             },
         )?;
         let min_severity = self.min_severity.unwrap_or(Severity::Error);
@@ -378,7 +405,9 @@ impl BuckCheckArgs {
         info!("Found {} type errors", type_error_count);
         write_output(
             &displayed_errors,
-            &displayed_suppressed,
+            displayed_suppressed,
+            self.include_suppressed,
+            self.report_suppressed_counts,
             self.output_path.as_deref(),
         )?;
         Ok(CommandExitStatus::Success)
@@ -429,7 +458,6 @@ mod tests {
                 report_pysa: None,
                 report_pysa_format: report::pysa::PysaFormat::Capnp,
                 progress_bar_style: ProgressBarStyle::No,
-                include_suppressed: false,
             },
         )
         .unwrap()
@@ -447,6 +475,19 @@ mod tests {
         source: &str,
         args: &[&str],
     ) -> (CommandExitStatus, Vec<serde_json::Value>) {
+        let (status, mut json) = run_buck_check_json(root, source, args);
+        let serde_json::Value::Array(errors) = json["errors"].take() else {
+            panic!("`errors` should be an array: {json}");
+        };
+        (status, errors)
+    }
+
+    /// Like `run_buck_check`, but return the whole JSON output.
+    fn run_buck_check_json(
+        root: &Path,
+        source: &str,
+        args: &[&str],
+    ) -> (CommandExitStatus, serde_json::Value) {
         let source_path = root.join("src").join("foo.py");
         fs::create_dir_all(source_path.parent().unwrap()).unwrap();
         fs::write(&source_path, source).unwrap();
@@ -476,12 +517,8 @@ mod tests {
         let status = BuckCheckArgs::parse_from(argv)
             .run(TEST_THREAD_COUNT)
             .unwrap();
-        let mut json: serde_json::Value =
-            serde_json::from_slice(&fs::read(&output).unwrap()).unwrap();
-        let serde_json::Value::Array(errors) = json["errors"].take() else {
-            panic!("`errors` should be an array: {json}");
-        };
-        (status, errors)
+        let json = serde_json::from_slice(&fs::read(&output).unwrap()).unwrap();
+        (status, json)
     }
 
     /// The kind, line and `suppressed` field of each error in the JSON output.
@@ -508,6 +545,23 @@ baz = 1 / 0  # pyrefly: ignore[division-by-zero]
         let tempdir = tempfile::tempdir().unwrap();
         let (_, errors) = run_buck_check(tempdir.path(), SUPPRESSED_SOURCE, &[]);
         assert_eq!(summarize(&errors), vec![("bad-assignment", 1, None)]);
+    }
+
+    #[test]
+    fn suppressed_errors_are_counted_by_file_and_kind() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let source = format!("{SUPPRESSED_SOURCE}qux: int = ''  # pyrefly: ignore\n");
+        let (_, json) = run_buck_check_json(tempdir.path(), &source, &[]);
+        assert!(json.get("suppressed_counts").is_none(), "{json}");
+
+        let (_, json) =
+            run_buck_check_json(tempdir.path(), &source, &["--report-suppressed-counts"]);
+        let counts = json["suppressed_counts"].as_array().unwrap();
+        // `division-by-zero` is a warning, so it is not counted.
+        assert_eq!(counts.len(), 1, "{counts:?}");
+        assert_eq!(counts[0]["name"], "bad-assignment");
+        assert_eq!(counts[0]["count"], 2);
+        assert_eq!(counts[0]["path"], json["errors"][0]["path"]);
     }
 
     #[test]
