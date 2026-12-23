@@ -349,21 +349,27 @@ impl AnswerScope {
         self.generations[generation_index].get_index(answer.answer_index)
     }
 
-    pub(crate) fn retain_module<'answer, T>(
-        &'answer self,
+    /// Retain the provider of `module`'s answers that `create` returns, unless the scope already
+    /// has one for it. Returns its index, for `module_provider`.
+    pub(crate) fn retain_module<T>(
+        &self,
         module: &ArcId<T>,
         create: impl FnOnce() -> AnswerProvider,
-    ) -> &'answer AnswerProvider {
+    ) -> usize {
         let module_id = module.id();
         let mut indices = self.module_provider_indices.borrow_mut();
-        let index = match indices.entry(module_id) {
+        match indices.entry(module_id) {
             Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => {
                 let index = self.module_providers.push(create());
                 entry.insert(index);
                 index
             }
-        };
+        }
+    }
+
+    /// The provider that `retain_module` returned `index` for.
+    pub(crate) fn module_provider(&self, index: usize) -> &AnswerProvider {
         &self.module_providers[index]
     }
 

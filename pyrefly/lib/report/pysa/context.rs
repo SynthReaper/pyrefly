@@ -138,12 +138,7 @@ impl<'a> PysaResolver<'a> {
     /// as the current module imports it, which can be a copy checked in the current module's
     /// Python environment.
     pub(crate) fn class_id(&self, class: &Class) -> ClassId {
-        let handle = self.type_env.module_handle(class.module_key());
-        let metadata = self
-            .transaction
-            .get_bindings_metadata(&handle)
-            .expect("the module of a class that Pysa exports is loaded");
-        ClassId::from_class(class, &metadata)
+        ClassId::from_class(class, self.type_env.metadata(class.module_key()))
     }
 
     /// Look up cached pysa solutions by ModuleId. The module must have been

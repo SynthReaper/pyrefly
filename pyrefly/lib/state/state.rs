@@ -1466,7 +1466,7 @@ impl<'a> Transaction<'a> {
             stdlib: self.get_stdlib(handle),
             thread_state: ThreadState::new(config.recursion_limit_config()),
             answer_scope: AnswerScope::new(),
-            module_handles: RefCell::default(),
+            modules: RefCell::default(),
         }
     }
 
@@ -2628,13 +2628,14 @@ impl<'a> Transaction<'a> {
     }
 
     /// The `Answers` of a module, or its `Solutions` if the `Answers` were evicted, computing them
-    /// if needed. `answer_scope` retains them on the first call for the module and returns the
-    /// same ones afterwards, so borrows into them live as long as the scope.
-    fn retain_answers<'answer>(
+    /// if needed. `answer_scope` retains them on the first call for the module and keeps the same
+    /// ones afterwards, so borrows into them live as long as the scope. Returns their index in the
+    /// scope (see `AnswerScope::module_provider`).
+    fn retain_answers(
         &self,
         module_data: &ArcId<ModuleDataMut>,
-        answer_scope: &'answer AnswerScope,
-    ) -> &'answer AnswerProvider {
+        answer_scope: &AnswerScope,
+    ) -> usize {
         // Cheap if already done.
         self.demand(module_data, Step::Answers);
         answer_scope.retain_module(module_data, || {
@@ -2680,8 +2681,27 @@ impl<'a> Transaction<'a> {
         BindingTable: TableKeyed<K, Value = BindingEntry<K>>,
         SolutionsTable: TableKeyed<K, Value = SolutionsEntry<K>>,
     {
+        let provider = answer_scope.module_provider(self.retain_answers(module_data, answer_scope));
+        self.lookup_provided_answer(|| module_data, provider, key, thread_state, answer_scope)
+    }
+
+    /// `lookup_answer_and_idx`, with the answers of the module that `answer_scope` retains. The
+    /// module itself is looked up only to solve an answer.
+    fn lookup_provided_answer<'answer, 'b, K: Solve<TransactionHandle<'b>> + Exported>(
+        &'b self,
+        module_data: impl FnOnce() -> &'b ArcId<ModuleDataMut>,
+        provider: &'answer AnswerProvider,
+        key: &K,
+        thread_state: &'answer ThreadState,
+        answer_scope: &'answer AnswerScope,
+    ) -> Option<(&'answer <K as Keyed>::Answer, Option<Idx<K>>)>
+    where
+        AnswerTable: TableKeyed<K, Value = AnswerEntry<K>>,
+        BindingTable: TableKeyed<K, Value = BindingEntry<K>>,
+        SolutionsTable: TableKeyed<K, Value = SolutionsEntry<K>>,
+    {
         let key = Hashed::new(key);
-        let answers = match self.retain_answers(module_data, answer_scope) {
+        let answers = match provider {
             AnswerProvider::Answers(answers) => answers,
             AnswerProvider::Solutions(solutions) => {
                 return solutions.get_hashed_opt(key).map(|answer| (answer, None));
@@ -2699,6 +2719,7 @@ impl<'a> Transaction<'a> {
 
         // Slow path: need full solve_exported_key for computation. Solving a key early is work of
         // the module's Solutions step.
+        let module_data = module_data();
         let _timed = self
             .module_timings
             .as_ref()
@@ -2835,7 +2856,7 @@ impl<'a> Transaction<'a> {
                 stdlib: self.get_stdlib(context),
                 thread_state: ThreadState::new(None),
                 answer_scope: AnswerScope::new(),
-                module_handles: RefCell::default(),
+                modules: RefCell::default(),
             };
             let v = Arc::new(Stdlib::new(
                 k.version(),
@@ -3587,16 +3608,25 @@ pub(crate) struct TransactionTypeEnv<'a> {
     stdlib: Arc<Stdlib>,
     thread_state: ThreadState,
     answer_scope: Box<AnswerScope>,
-    /// The handles `module_handle` has computed. A handle depends only on the module, the
-    /// importer and the configs of the transaction and its state, none of which change while the
-    /// env borrows the transaction: configs change only through `&mut Transaction`
-    /// (`invalidate_config`), and the transaction holds its state's read lock. A `RefCell`, so an
-    /// env is never shared across threads.
-    module_handles: RefCell<FxHashMap<ExactModuleKey, Handle>>,
+    /// The modules the env has looked up. A `RefCell`, so an env is never shared across threads.
+    modules: RefCell<FxHashMap<ExactModuleKey, EnvModule>>,
+}
+
+/// What a `TransactionTypeEnv` remembers of a module.
+struct EnvModule {
+    /// The handle depends only on the module, the importer and the configs of the transaction and
+    /// its state, none of which change while the env borrows the transaction: configs change only
+    /// through `&mut Transaction` (`invalidate_config`), and the transaction holds its state's
+    /// read lock.
+    handle: Handle,
+    /// The index of the answers that the env's `answer_scope` retains for the module, once something
+    /// reads them. The scope keeps the same answers for a module as long as it lives, so every read
+    /// finds them there, even if the module is rebuilt meanwhile.
+    answers: Option<usize>,
 }
 
 impl<'a> TransactionTypeEnv<'a> {
-    /// An answer of `module`, which declares a type parameter that a type refers to.
+    /// An answer of `module`, which declares something that a type refers to.
     fn lookup_in_declaring_module<K: Solve<TransactionHandle<'a>> + Exported>(
         &self,
         module: ModuleKey,
@@ -3607,12 +3637,33 @@ impl<'a> TransactionTypeEnv<'a> {
         BindingTable: TableKeyed<K, Value = BindingEntry<K>>,
         SolutionsTable: TableKeyed<K, Value = SolutionsEntry<K>>,
     {
-        self.transaction.lookup_answer(
-            self.transaction.get_module(&self.module_handle(module)),
-            key,
-            &self.thread_state,
-            &self.answer_scope,
-        )
+        self.transaction
+            .lookup_provided_answer(
+                || self.transaction.get_module(&self.module_handle(module)),
+                self.module_answers(module),
+                key,
+                &self.thread_state,
+                &self.answer_scope,
+            )
+            .map(|(answer, _)| answer)
+    }
+
+    /// The answers of `module`, which `answer_scope` retains.
+    fn module_answers(&self, module: ModuleKey) -> &AnswerProvider {
+        let key = module.exact();
+        let known = self.modules.borrow().get(&key).and_then(|x| x.answers);
+        let index = known.unwrap_or_else(|| {
+            let handle = self.module_handle(module);
+            let index = self
+                .transaction
+                .retain_answers(self.transaction.get_module(&handle), &self.answer_scope);
+            let answers = Some(index);
+            self.modules
+                .borrow_mut()
+                .insert(key, EnvModule { handle, answers });
+            index
+        });
+        self.answer_scope.module_provider(index)
     }
 }
 
@@ -3625,14 +3676,13 @@ impl TypeEnv for TransactionTypeEnv<'_> {
     /// returns the same row.
     fn class_def<'b>(&'b self, cls: &'b Class) -> &'b ClassDef {
         &self
-            .metadata(&self.class_handle(cls))
+            .metadata(cls.module_key())
             .get_class_or_placeholder(cls.index())
             .def
     }
 
     fn declaration(&self, module: ModuleKey, id: DeclarationId) -> &DeclarationRow {
-        self.metadata(&self.module_handle(module))
-            .get_declaration_or_placeholder(id)
+        self.metadata(module).get_declaration_or_placeholder(id)
     }
 
     fn sentinel_name(&self, sentinel: &Sentinel) -> &Name {
@@ -3649,13 +3699,12 @@ impl TypeEnv for TransactionTypeEnv<'_> {
 
     /// Reads the row like `class_def`.
     fn func_def<'b>(&'b self, id: &'b FuncDefId) -> &'b FuncDef {
-        self.metadata(&self.module_handle(id.module_key()))
+        self.metadata(id.module_key())
             .get_function_or_placeholder(id.def_index())
     }
 
     fn type_alias_def(&self, module: ModuleKey, index: TypeAliasIndex) -> &TypeAliasDef {
-        self.metadata(&self.module_handle(module))
-            .get_type_alias_or_placeholder(index)
+        self.metadata(module).get_type_alias_or_placeholder(index)
     }
 
     fn raw_monomorphic_alias_body(&self, alias: &TypeAliasRef) -> Option<&Type> {
@@ -3676,13 +3725,7 @@ impl TypeEnv for TransactionTypeEnv<'_> {
         }
         // There is no answer only if the class's module was rebuilt without this class, in which
         // case the solver also treats the class as having no type parameters.
-        self.transaction
-            .lookup_answer(
-                self.transaction.get_module(&self.class_handle(cls)),
-                &KeyTParams(cls.index()),
-                &self.thread_state,
-                &self.answer_scope,
-            )
+        self.lookup_in_declaring_module(cls.module_key(), &KeyTParams(cls.index()))
             .map_or(TParams::empty_ref(), |tparams| &**tparams)
     }
 
@@ -3703,34 +3746,26 @@ impl TypeEnv for TransactionTypeEnv<'_> {
 }
 
 impl TransactionTypeEnv<'_> {
-    /// The binding metadata of the module of `handle`, from its `Answers` or `Solutions`, which
-    /// `answer_scope` retains.
-    fn metadata(&self, handle: &Handle) -> &BindingsMetadata {
-        let module_data = self.transaction.get_module(handle);
-        match self
-            .transaction
-            .retain_answers(module_data, &self.answer_scope)
-        {
+    /// The binding metadata of `module`, from its `Answers` or `Solutions`, which `answer_scope`
+    /// retains.
+    pub(crate) fn metadata(&self, module: ModuleKey) -> &BindingsMetadata {
+        match self.module_answers(module) {
             AnswerProvider::Answers(answers) => answers.bindings().metadata(),
             AnswerProvider::Solutions(solutions) => solutions.metadata(),
         }
     }
 
-    /// The handle of the module that defines `cls` (see `module_handle`).
-    fn class_handle(&self, cls: &Class) -> Handle {
-        self.module_handle(cls.module_key())
-    }
-
     /// The handle of `module`, as imported by the module of this env.
     pub(crate) fn module_handle(&self, module: ModuleKey) -> Handle {
-        if let Some(handle) = self.module_handles.borrow().get(&module.exact()) {
-            return handle.dupe();
-        }
-        let handle = self.transaction.imported_handle(&self.handle, module);
-        self.module_handles
+        self.modules
             .borrow_mut()
-            .insert(module.exact(), handle.dupe());
-        handle
+            .entry(module.exact())
+            .or_insert_with(|| EnvModule {
+                handle: self.transaction.imported_handle(&self.handle, module),
+                answers: None,
+            })
+            .handle
+            .dupe()
     }
 }
 
