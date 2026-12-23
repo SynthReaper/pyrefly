@@ -244,6 +244,25 @@ fn concat<P, T>(parts: &mut [P], field: impl Fn(&mut P) -> &mut Vec<T>) -> Vec<T
 }
 
 impl CollectedErrors {
+    /// The ordinary diagnostics and the hints, borrowed at their own severities.
+    pub(crate) fn shown(&self) -> impl Iterator<Item = CollectedDiagnostic<'_>> {
+        self.ordinary
+            .iter()
+            .chain(&self.hints)
+            .map(|error| CollectedDiagnostic::new(error, error.severity()))
+    }
+
+    /// The diagnostics of every category.
+    pub(crate) fn all(&self) -> impl Iterator<Item = &Error> {
+        self.ordinary
+            .iter()
+            .chain(&self.hints)
+            .chain(&self.directives)
+            .chain(&self.suppressed)
+            .chain(&self.disabled)
+            .chain(&self.baseline)
+    }
+
     /// Concatenate each category of `parts`.
     pub(crate) fn concat(mut parts: Vec<Self>) -> Self {
         Self {
@@ -312,6 +331,7 @@ impl<'a> CollectedDiagnostic<'a> {
 
     pub(crate) fn into_error(self) -> Error {
         self.error
+            .clone()
             .with_severity(self.severity)
             .with_baseline_status(self.baseline_status)
     }

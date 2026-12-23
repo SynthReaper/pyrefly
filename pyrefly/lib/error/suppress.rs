@@ -807,14 +807,14 @@ pub(crate) fn suppress_errors(errors: Vec<SerializedError>, comment_location: Co
 }
 
 /// Removes unused ignore comments from source files.
-/// Takes UnusedIgnore errors from `collect_unused_ignore_errors` and applies their
+/// Takes UnusedIgnore errors from `collect_error_refs_with_unused_ignores` and applies their
 /// structured suppression edits.
-pub(crate) fn remove_unused_ignores(
-    unused_ignore_errors: &[Error],
+pub(crate) fn remove_unused_ignores<'a>(
+    unused_ignore_errors: impl IntoIterator<Item = &'a Error>,
     kind: UnusedIgnoreKind,
 ) -> anyhow::Result<usize> {
     let serialized: Vec<SerializedError> = unused_ignore_errors
-        .iter()
+        .into_iter()
         .filter_map(SerializedError::from_error)
         .collect();
     remove_unused_ignores_from_serialized(serialized, kind)

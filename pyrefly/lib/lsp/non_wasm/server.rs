@@ -302,6 +302,7 @@ use crate::error::baseline::BaselineWrite;
 use crate::error::baseline::StaleRowScope;
 use crate::error::baseline::write_baseline_file;
 use crate::error::collector::CollectedDiagnostic;
+use crate::error::collector::CollectedErrors;
 use crate::error::error::Error;
 use crate::error::error::lsp_severity;
 use crate::lsp::module_helpers::to_real_path;
@@ -3756,7 +3757,7 @@ impl Server {
             }
         }
         let errors = transaction.get_errors(handles);
-        let mut unused = Vec::new();
+        let mut unused = CollectedErrors::default();
         let (normal_errors, baseline_errors) =
             errors.collect_lsp_error_refs_with_baselines(&mut unused);
         for e in normal_errors {
@@ -6955,7 +6956,7 @@ impl Server {
         let mut items = Vec::new();
         let open_files = self.open_files.read();
         let errors = transaction.get_errors(once(&handle));
-        let mut unused = Vec::new();
+        let mut unused = CollectedErrors::default();
         let (normal_errors, baseline_errors) =
             errors.collect_lsp_error_refs_with_baselines(&mut unused);
         for e in normal_errors {

@@ -2444,12 +2444,14 @@ impl CheckArgs {
         // finished with, so that they can work in parallel on the configured threads.
         let (collected, unused_ignores) =
             transaction.install(|| loads.collect_error_refs_with_unused_ignores());
-        let shown_unused_ignores = loads.shown_unused_ignore_errors(&unused_ignores);
         let mut diagnostics = collected.ordinary;
         diagnostics.reserve_exact(
-            shown_unused_ignores.len() + collected.hints.len() + collected.directives.len(),
+            unused_ignores.ordinary.len()
+                + unused_ignores.hints.len()
+                + collected.hints.len()
+                + collected.directives.len(),
         );
-        diagnostics.extend(shown_unused_ignores);
+        diagnostics.extend(unused_ignores.shown());
         // Hints go through baselines and `--min-severity` like other diagnostics.
         diagnostics.extend(collected.hints);
         diagnostics.extend(collected.directives);
@@ -2606,7 +2608,7 @@ impl CheckArgs {
         }
         if let Some(kind) = self.behavior.remove_unused_ignores {
             // TODO: Deprecate this in favor of `pyrefly suppress`
-            suppress::remove_unused_ignores(&unused_ignores, kind)?;
+            suppress::remove_unused_ignores(unused_ignores.all(), kind)?;
         }
 
         // We update the baseline file if requested, after reporting any new

@@ -733,10 +733,9 @@ impl Error {
         }
     }
 
-    pub(crate) fn with_severity(&self, severity: Severity) -> Self {
-        let mut res = self.clone();
-        res.severity = severity;
-        res
+    pub(crate) fn with_severity(mut self, severity: Severity) -> Self {
+        self.severity = severity;
+        self
     }
 
     pub fn severity(&self) -> Severity {
