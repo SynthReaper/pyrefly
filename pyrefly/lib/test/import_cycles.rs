@@ -17,6 +17,7 @@ use std::sync::atomic::Ordering;
 use dupe::Dupe;
 use pyrefly_build::handle::Handle;
 use pyrefly_config::config::ConfigFile;
+use pyrefly_config::config::SubConfig;
 use pyrefly_config::error::ErrorDisplayConfig;
 use pyrefly_config::error_kind::ErrorKind;
 use pyrefly_config::error_kind::Severity;
@@ -485,6 +486,31 @@ fn test_cycle_through_search_path_in_site_packages() {
     assert_eq!(
         import_cycle_errors(&transaction, &[a]),
         ["a:2:8-9: Import cycle: `a` -> `b` -> `c` -> `a`"]
+    );
+}
+
+#[test]
+fn test_cycle_enabled_only_by_sub_config() {
+    let mut env = TestEnv::new();
+    env.add("a", "import b\n");
+    env.add("b", "import a\n");
+    let mut config = ConfigFile::clone(&env.config());
+    config.sub_configs.push(
+        toml::from_str::<SubConfig>("matches = \"**\"\n[errors]\nimport-cycle = \"error\"\n")
+            .unwrap(),
+    );
+    config.configure();
+    let state = State::new(
+        ConfigFinder::new_constant(ArcId::new(config)),
+        TEST_THREAD_COUNT,
+    );
+    let handles = ["a", "b"].map(|name| handle(&env, name));
+    let mut transaction = state.new_one_shot_transaction(Require::Exports);
+    transaction.set_memory(env.get_memory());
+    transaction.run(&handles, Require::Errors, None);
+    assert_eq!(
+        import_cycle_errors(&transaction, &handles),
+        ["a:1:8-9: Import cycle: `a` -> `b` -> `a`"]
     );
 }
 

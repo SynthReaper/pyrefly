@@ -59,6 +59,20 @@ impl ErrorDisplayConfig {
         kind.default_severity()
     }
 
+    /// Whether this map sets `kind`, its deprecated alias, or its parent kind to a
+    /// severity other than ignore. A merge of maps only keeps or replaces their entries, so
+    /// when no map being merged does this, the merged map gives `kind` its default severity.
+    pub fn can_enable(&self, kind: ErrorKind) -> bool {
+        [Some(kind), kind.deprecated_alias(), kind.parent_kind()]
+            .into_iter()
+            .flatten()
+            .any(|kind| {
+                self.0
+                    .get(&kind)
+                    .is_some_and(|severity| severity.is_enabled())
+            })
+    }
+
     /// Resolve both overload kinds so an explicit child override remains effective.
     pub fn overload_check_required(&self) -> bool {
         [

@@ -1534,6 +1534,37 @@ impl ConfigFile {
         self.resolved(path).errors.dupe()
     }
 
+    /// Whether `kind` can be enabled for some file this config applies to. Settings resolve
+    /// per file from the root config, sub-configs, build-system target configs and the presets
+    /// they choose, so `kind` can be enabled only by its default severity or by one of their
+    /// error maps. Answering per config avoids resolving every file's settings.
+    pub fn can_report(&self, kind: ErrorKind) -> bool {
+        let target_configs = self
+            .source_db
+            .as_ref()
+            .and_then(|source_db| source_db.as_live_source_database())
+            .map_or_else(Vec::new, |source_db| source_db.get_config_names())
+            .iter()
+            .filter_map(|name| self.target_config(name))
+            .collect::<Vec<_>>();
+        kind.default_severity().is_enabled()
+            || once(&self.root)
+                .chain(
+                    self.sub_configs
+                        .iter()
+                        .map(|sub_config| &sub_config.settings),
+                )
+                .chain(target_configs.iter().map(|config| &**config))
+                .any(|layer| {
+                    let preset_errors = layer.preset.and_then(|preset| preset.apply().errors);
+                    layer
+                        .errors
+                        .iter()
+                        .chain(&preset_errors)
+                        .any(|errors| errors.can_enable(kind))
+                })
+    }
+
     pub fn replace_imports_with_any(&self, path: Option<&ModulePath>, module: ModuleName) -> bool {
         self.module_matches_config(path, module, ConfigBase::get_replace_imports_with_any)
     }
@@ -3042,6 +3073,15 @@ mod tests {
         fn get_default_config_name(&self) -> Option<ConfigName> {
             self.default_config_name.dupe()
         }
+
+        fn get_config_names(&self) -> Vec<ConfigName> {
+            match &self.reloaded_configs {
+                Some(reloaded) if self.reloaded.load(Ordering::Relaxed) => reloaded.keys(),
+                _ => self.configs.keys(),
+            }
+            .cloned()
+            .collect()
+        }
     }
 
     #[test]
@@ -4343,6 +4383,79 @@ output-format = "omit-errors"
 
         // test replace_imports_with_any special case None path
         assert!(config.replace_imports_with_any(None, ModuleName::from_str("root")));
+    }
+
+    #[test]
+    fn test_can_report() {
+        let enable_import_cycle = || {
+            Some(ErrorDisplayConfig::new(HashMap::from([(
+                ErrorKind::ImportCycle,
+                Severity::Error,
+            )])))
+        };
+        let config_name: ConfigName = serde_json::from_str("\"target\"").unwrap();
+        let configs = [
+            (ConfigFile::default(), false),
+            (
+                ConfigFile {
+                    root: ConfigBase {
+                        errors: Some(ErrorDisplayConfig::new(HashMap::from([(
+                            ErrorKind::ImportCycle,
+                            Severity::Ignore,
+                        )]))),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                false,
+            ),
+            (
+                ConfigFile {
+                    root: ConfigBase {
+                        errors: enable_import_cycle(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                true,
+            ),
+            (
+                ConfigFile {
+                    sub_configs: vec![SubConfig {
+                        matches: Glob::new("tests/**".to_owned()).unwrap().into(),
+                        settings: ConfigBase {
+                            errors: enable_import_cycle(),
+                            ..Default::default()
+                        },
+                    }],
+                    ..Default::default()
+                },
+                true,
+            ),
+            (
+                ConfigFile {
+                    source_db: Some(ArcId::new(Box::new(TestSourceDatabase {
+                        configs: HashMap::from([(
+                            config_name,
+                            serde_json::json!({"errors": {"import-cycle": "error"}}),
+                        )]),
+                        ..Default::default()
+                    }))),
+                    ..Default::default()
+                },
+                true,
+            ),
+        ];
+        for (index, (mut config, expected)) in configs.into_iter().enumerate() {
+            config.configure();
+            assert_eq!(
+                config.can_report(ErrorKind::ImportCycle),
+                expected,
+                "config {index}"
+            );
+        }
+        // A kind whose default severity is enabled can always be reported.
+        assert!(ConfigFile::default().can_report(ErrorKind::BadAssignment));
     }
 
     #[test]

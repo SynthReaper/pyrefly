@@ -1771,6 +1771,23 @@ impl<'a> Transaction<'a> {
             .collect()
     }
 
+    /// The distinct configs of the modules in this transaction, or a superset of them. Many
+    /// modules share each config, so a question that depends only on the config is cheaper to
+    /// answer for each of these than for each module.
+    pub(crate) fn configs(&self) -> SmallSet<ArcId<ConfigFile>> {
+        self.data
+            .updated_modules
+            .iter_unordered()
+            .map(|(_, module)| module.config.read().dupe())
+            .chain(
+                self.readable
+                    .modules
+                    .values()
+                    .map(|module| module.config.dupe()),
+            )
+            .collect()
+    }
+
     /// Return all handles for which there is data, in a non-deterministic order.
     pub(crate) fn handles(&self) -> Vec<Handle> {
         if self.data.updated_modules.is_empty() {
@@ -3243,19 +3260,8 @@ impl<'a> Transaction<'a> {
         }
         *self.data.inputs_changed.get_mut() = true;
         // Files in an `extends` chain can have any name, so they are found through the loaded
-        // configs. Many modules share each config, so collect the distinct configs first.
-        let configs = self
-            .data
-            .updated_modules
-            .iter_unordered()
-            .map(|(_, module)| module.config.read().dupe())
-            .chain(
-                self.readable
-                    .modules
-                    .values()
-                    .map(|module| module.config.dupe()),
-            )
-            .collect::<SmallSet<_>>();
+        // configs.
+        let configs = self.configs();
         let config_changed = events.iter().any(|path| {
             ConfigFile::is_watched_metadata(path)
                 || configs

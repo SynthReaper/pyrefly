@@ -595,6 +595,10 @@ impl LiveSourceDatabase for QuerySourceDatabase {
     fn get_config(&self, name: &ConfigName) -> Option<serde_json::Value> {
         self.inner.read().configs.get(name).cloned()
     }
+
+    fn get_config_names(&self) -> Vec<ConfigName> {
+        self.inner.read().configs.keys().cloned().collect()
+    }
 }
 
 #[cfg(test)]

@@ -201,4 +201,6 @@ pub trait LiveSourceDatabase: SourceDatabase {
     /// the result once and key their own cache on the [`ConfigName`], since
     /// there may be many targets per config and many lookups per target.
     fn get_config(&self, name: &ConfigName) -> Option<serde_json::Value>;
+    /// The names of every config that [`Self::get_config`] can return.
+    fn get_config_names(&self) -> Vec<ConfigName>;
 }
