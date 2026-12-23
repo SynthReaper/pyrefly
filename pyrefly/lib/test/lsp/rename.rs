@@ -256,7 +256,7 @@ fn overridden_method_references_from_unsaved_file() {
 
 /// A file under two import roots has a module name from each: with the project root and `pkg` on
 /// the search path, `pkg/lib.py` is both `pkg.lib` and `lib`. Each name is a separate module with
-/// its own importers, and a search finds the importers of both.
+/// its own importers, and a search finds the importers of both. A package is `pkg.__init__` too.
 #[test]
 fn test_references_through_each_module_name_of_a_file() {
     let root = TempDir::new().unwrap();
@@ -265,8 +265,10 @@ fn test_references_through_each_module_name_of_a_file() {
         ("pkg", "pkg/__init__.py", ""),
         ("pkg.lib", "pkg/lib.py", "def f(): pass\n"),
         ("lib", "pkg/lib.py", "def f(): pass\n"),
+        ("pkg.__init__", "pkg/__init__.py", ""),
         ("long", "long.py", "from pkg.lib import f\nf()\n"),
         ("short", "short.py", "from lib import f\nf()\n"),
+        ("init", "init.py", "import pkg.__init__\n"),
     ];
     let mut env = TestEnv::new().with_default_require_level(Require::Everything);
     for (module, file, code) in files {
@@ -275,11 +277,11 @@ fn test_references_through_each_module_name_of_a_file() {
         env.add_real_path(module, path);
     }
     let (state, handle) = env.to_state();
-    let references_from = |module: &str, call: u32| {
+    let references_from = |module: &str, position: u32| {
         let handle = handle(module);
         let mut transaction = state.transaction();
         let definition = transaction
-            .find_definition(&handle, TextSize::new(call), FindPreference::default())
+            .find_definition(&handle, TextSize::new(position), FindPreference::default())
             .unwrap()
             .first()
             .clone();
@@ -313,6 +315,14 @@ fn test_references_through_each_module_name_of_a_file() {
         references_from("short", 18),
         "long.py:1, long.py:2, pkg/lib.py:1, short.py:1, short.py:2"
     );
+    // The references to the module itself, from `lib` in each import of it.
+    assert_eq!(references_from("long", 9), "long.py:1, short.py:1");
+    assert_eq!(references_from("short", 5), "long.py:1, short.py:1");
+    // Both names in `import pkg.__init__` are the package.
+    let package = "init.py:1, init.py:1, long.py:1";
+    assert_eq!(references_from("long", 5), package);
+    assert_eq!(references_from("init", 7), package);
+    assert_eq!(references_from("init", 11), package);
 }
 
 /// Renames `name` from each whole-word occurrence of it in `files`, as `textDocument/rename`

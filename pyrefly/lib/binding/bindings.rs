@@ -609,6 +609,8 @@ pub(crate) struct Bindings {
     setattr_name_literals: Vec<(Identifier, TextRange)>,
     /// See `Bindings::linked_definitions`.
     linked_definitions: SmallMap<TextRange, TextRange>,
+    /// See `Bindings::imported_modules`.
+    imported_modules: Vec<(ModuleName, TextRange)>,
     /// See `Bindings::is_forward_ref`.
     forward_ref_ranges: SmallSet<TextRange>,
     /// Immutable module-wide wrapping uncertainty, read as a solver dependency by `inspect.unwrap`.
@@ -791,6 +793,8 @@ pub(crate) struct BindingsBuilder<'a> {
     pub(crate) setattr_name_literals: Option<Vec<(Identifier, TextRange)>>,
     /// See `Bindings::linked_definitions`; batch checking does not retain these links.
     linked_definitions: Option<SmallMap<TextRange, TextRange>>,
+    /// See `Bindings::imported_modules`; a check that keeps no reference index records none.
+    pub(crate) imported_modules: Option<Vec<(ModuleName, TextRange)>>,
     /// For each `@overload` in a chain, keyed by its name, the first declaration of each
     /// parameter name in the chain up to it. Filled only with `linked_definitions`.
     overload_chain_parameters: SmallMap<TextRange, SmallMap<Name, TextRange>>,
@@ -997,6 +1001,13 @@ impl Bindings {
     /// at the range of its key. Retained only for IDE operations.
     pub(crate) fn linked_definitions(&self) -> &SmallMap<TextRange, TextRange> {
         &self.linked_definitions
+    }
+
+    /// The module that each `import` and `from` statement names, with the range of its dotted name
+    /// there, which in a relative import has only the last components of the module's name.
+    /// Retained only for the reference index.
+    pub(crate) fn imported_modules(&self) -> &[(ModuleName, TextRange)] {
+        &self.imported_modules
     }
 
     pub(crate) fn pytest_info(&self) -> Option<&PytestBindingInfo> {
@@ -1435,7 +1446,7 @@ impl Bindings {
         error_style: ErrorStyle,
         enable_trace: bool,
         check_unannotated_defs: bool,
-        analyze_unannotated_for_ide: bool,
+        enable_index: bool,
         infer_return_types: InferReturnTypes,
         treat_all_caps_as_final: bool,
         infer_param_types_from_docstring: bool,
@@ -1488,7 +1499,7 @@ impl Bindings {
             },
             reads: ReadTable::default(),
             check_unannotated_defs,
-            analyze_unannotated_for_ide,
+            analyze_unannotated_for_ide: enable_index,
             infer_return_types,
             treat_all_caps_as_final,
             infer_param_types_from_docstring,
@@ -1516,6 +1527,7 @@ impl Bindings {
             next_lambda_param_id: 0,
             setattr_name_literals: enable_trace.then(Vec::new),
             linked_definitions: enable_trace.then(SmallMap::new),
+            imported_modules: enable_index.then(Vec::new),
             overload_chain_parameters: SmallMap::new(),
             constructor_parameters: SmallMap::new(),
             body_scopes: BodyScopes::default(),
@@ -1713,6 +1725,7 @@ impl Bindings {
             pytest_info: builder.pytest_info,
             setattr_name_literals: builder.setattr_name_literals.unwrap_or_default(),
             linked_definitions: builder.linked_definitions.unwrap_or_default(),
+            imported_modules: builder.imported_modules.unwrap_or_default(),
             lambda_yield_keys: builder.lambda_yield_keys,
             owned_lambda_params: builder.owned_lambda_params,
             lambda_parameter_derived: OnceLock::new(),

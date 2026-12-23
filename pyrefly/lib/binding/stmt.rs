@@ -2974,6 +2974,9 @@ impl<'a> BindingsBuilder<'a> {
                     // Each module is imported after the names before it are bound.
                     self.scopes.raise_point(Op::Import);
                     let m = ModuleName::from_name(&x.name.id);
+                    if let Some(modules) = &mut self.imported_modules {
+                        modules.push((m, x.name.range));
+                    }
                     let bound_name = x
                         .asname
                         .as_ref()
@@ -3082,6 +3085,11 @@ impl<'a> BindingsBuilder<'a> {
                     x.level,
                     x.module.as_ref().map(|x| &x.id),
                 ) {
+                    if let Some(modules) = &mut self.imported_modules
+                        && let Some(name) = &x.module
+                    {
+                        modules.push((m, name.range));
+                    }
                     self.bind_module_exports(x, m);
                 } else {
                     self.error(

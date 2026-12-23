@@ -1752,6 +1752,25 @@ impl<'a> Transaction<'a> {
         transitive_rdeps
     }
 
+    /// The modules whose `import` and `from` statements name one of `names`, according to the
+    /// reference index that each module keeps. They need not depend on the module that they name:
+    /// `from a.b import c` names `a`, but depends on `a.b` alone.
+    pub(crate) fn get_importers(&self, names: &SmallSet<ModuleName>) -> Vec<Handle> {
+        self.handles()
+            .into_iter()
+            .filter(|importer| {
+                self.get_solutions(importer)
+                    .and_then(|solutions| solutions.get_index())
+                    .is_some_and(|index| {
+                        let index = index.lock();
+                        names
+                            .iter()
+                            .any(|name| index.module_references.contains_key(name))
+                    })
+            })
+            .collect()
+    }
+
     /// Return all handles for which there is data, in a non-deterministic order.
     pub(crate) fn handles(&self) -> Vec<Handle> {
         if self.data.updated_modules.is_empty() {

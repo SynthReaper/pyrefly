@@ -71,6 +71,7 @@ impl Rss {
 pub struct IndexEntryCounts {
     pub variable_references: usize,
     pub renamed_imports: usize,
+    pub module_references: usize,
     pub attribute_references: usize,
     pub constructor_references: usize,
     pub parent_methods: usize,
@@ -128,6 +129,11 @@ pub fn index_project(min_files: usize, label: &str) -> IndexedProject {
             .sum::<usize>();
         index_entries.renamed_imports +=
             index.renamed_imports.values().map(Vec::len).sum::<usize>();
+        index_entries.module_references += index
+            .module_references
+            .values()
+            .map(Vec::len)
+            .sum::<usize>();
         index_entries.attribute_references += index
             .externally_defined_attribute_references
             .values()

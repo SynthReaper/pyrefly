@@ -736,7 +736,7 @@ impl Step {
             load.error_style,
             enable_trace,
             ctx.check_unannotated_defs,
-            ctx.require.keep_index(),
+            enable_index,
             ctx.infer_return_types,
             ctx.treat_all_caps_as_final,
             ctx.infer_param_types_from_docstring,

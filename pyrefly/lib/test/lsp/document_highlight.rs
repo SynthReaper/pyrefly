@@ -270,3 +270,33 @@ DocumentHighlightKind::Read:
         report.trim(),
     );
 }
+
+#[test]
+fn document_highlight_module() {
+    let code = r#"
+import foo
+foo.x
+# ^
+"#;
+    let report =
+        get_batched_lsp_operations_report(&[("main", code), ("foo", "x = 1\n")], get_test_report);
+    assert_eq!(
+        r#"
+# main.py
+3 | foo.x
+      ^
+Highlights:
+DocumentHighlightKind::Write:
+2 | import foo
+           ^^^
+DocumentHighlightKind::Read:
+3 | foo.x
+    ^^^
+
+
+# foo.py
+"#
+        .trim(),
+        report.trim(),
+    );
+}

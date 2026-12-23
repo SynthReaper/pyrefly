@@ -313,6 +313,39 @@ Qualified Name: `pkg.sub`
     );
 }
 
+// The external providers index a submodule by its own name, also where it is read as an attribute.
+#[test]
+fn submodule_attribute() {
+    let main_code = r#"
+import pkg.sub
+pkg.sub.x
+#   ^
+"#;
+    let report = get_batched_lsp_operations_report(
+        &[
+            ("main", main_code),
+            ("pkg", ""),
+            ("pkg.sub", "x: int = 1\n"),
+        ],
+        get_test_report,
+    );
+    assert_eq!(
+        r#"
+# main.py
+3 | pkg.sub.x
+        ^
+Qualified Name: `pkg.sub`
+
+
+# pkg.py
+
+# pkg.sub.py
+"#
+        .trim(),
+        report.trim(),
+    );
+}
+
 #[test]
 fn function_in_class_method() {
     let code = r#"

@@ -11,6 +11,7 @@ use std::fmt;
 use std::fmt::Debug;
 use std::fmt::Display;
 use std::hint::spin_loop;
+use std::iter;
 use std::marker::PhantomData;
 use std::ops::ControlFlow;
 use std::ops::Deref;
@@ -68,6 +69,7 @@ use ruff_python_ast::Expr;
 use ruff_python_ast::name::Name;
 use ruff_text_size::Ranged;
 use ruff_text_size::TextRange;
+use ruff_text_size::TextSize;
 use starlark_map::Hashed;
 use starlark_map::small_map::SmallMap;
 use starlark_map::small_set::SmallSet;
@@ -99,6 +101,7 @@ use crate::binding::bindings::Bindings;
 use crate::binding::metadata::BindingsMetadata;
 use crate::binding::table::TableKeyed;
 use crate::binding::use_def::DefUseIndex;
+use crate::binding::use_def::UseDefWalk;
 use crate::dispatch_anyidx;
 use crate::error::collector::ErrorCollector;
 use crate::error::collector::ModuleDiagnostics;
@@ -127,6 +130,12 @@ pub struct Index {
     /// A map from (import specifier (ModuleName), imported symbol (Name)) to all references to it
     /// in the current module.
     pub renamed_imports: SmallMap<(ModuleName, Name), Vec<TextRange>>,
+    /// A map from a module, by its absolute name, to the references to it in the current module: its
+    /// name in the `import` and `from` statements, as `b` for the module `a.b` and `a` for its
+    /// package `a` in `import a.b`, and the reads and `__all__` entries of the name that an
+    /// `import` binds to it. A submodule that `from a import b` or `a.b` finds is recorded as a
+    /// name of `a` instead, in `externally_defined_variable_references`.
+    pub module_references: SmallMap<ModuleName, Vec<TextRange>>,
     /// A map from (attribute definition module) to the references in the current module to
     /// attributes defined there.
     pub externally_defined_attribute_references:
@@ -168,6 +177,66 @@ pub struct IndexedAttributeReference {
 pub struct IndexedAttribute {
     pub(crate) cls: ClassDefId,
     pub(crate) name: Name,
+}
+
+impl Index {
+    /// Fills `module_references`.
+    fn record_module_references(&mut self, bindings: &Bindings, walk: &mut UseDefWalk<'_>) {
+        let source = bindings.module();
+        // Python allows whitespace and line continuations around the dots of a module's name.
+        let is_space = |c: char| c.is_whitespace() || c == '\\';
+        // The first component of each module's name, which is the name that `import a.b` binds.
+        let mut packages = SmallSet::new();
+        for (module, range) in bindings.imported_modules() {
+            packages.insert(module.first_component());
+            // From the last component to the first, `a.b` names the modules `a.b` and `a`.
+            let mut end = range.end();
+            for (module, component) in iter::successors(Some(*module), ModuleName::parent)
+                .zip(source.code_at(*range).rsplit('.'))
+            {
+                let start = end - TextSize::of(component.trim_start_matches(is_space));
+                let len = TextSize::of(component.trim_matches(is_space));
+                self.module_references
+                    .entry(module)
+                    .or_default()
+                    .push(TextRange::at(start, len));
+                end -= TextSize::of(component) + TextSize::of('.');
+            }
+        }
+        let reads = bindings
+            .reads()
+            .map(|(read, entry)| (entry.target, read.range()))
+            // A name in a docstring, or in a string whose escapes or parts shift the ranges of its
+            // names, is not a name in the source.
+            .filter(|(_, range)| {
+                !bindings.in_docstring_type(*range) && !bindings.in_inexact_string(*range)
+            });
+        let exports = bindings.dunder_all_entries().iter().filter_map(|entry| {
+            let key = bindings.dunder_all_binding(&entry.id)?;
+            Some((bindings.key_to_idx(key), entry.range))
+        });
+        for (target, range) in reads.chain(exports) {
+            // Most names are not of a package. Python normalizes names that are not ASCII, so such
+            // a name can be spelled unlike the package that it refers to.
+            let name = source.code_at(range);
+            if name.is_ascii() && !packages.contains(name) {
+                continue;
+            }
+            // Every import that a read of the name can reach without `as` finds the same module.
+            let _ = walk.walk(target, |end| {
+                match (bindings.idx_to_key(end), bindings.get(end)) {
+                    (Key::Import(import), Binding::Module(_)) => {
+                        self.module_references
+                            .entry(ModuleName::from_name(&import.0))
+                            .or_default()
+                            .push(range);
+                        ControlFlow::Break(())
+                    }
+                    _ => ControlFlow::Continue(()),
+                }
+            });
+        }
+    }
 }
 
 impl IndexedAttribute {
@@ -1892,6 +1961,7 @@ impl Answers {
         if let Some(index) = &self.index {
             let mut index = index.lock();
             let mut walk = bindings.use_def();
+            index.record_module_references(bindings, &mut walk);
             // Retain export occurrences so unopened reverse dependencies need no AST or answers.
             for entry in bindings.dunder_all_entries() {
                 if let Some(key) = bindings.dunder_all_binding(&entry.id)

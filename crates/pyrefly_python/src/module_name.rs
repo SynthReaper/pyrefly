@@ -474,6 +474,10 @@ impl ModuleName {
         }
     }
 
+    pub fn last_component(&self) -> &str {
+        self.0.rsplit_once('.').map_or(self.as_str(), |x| x.1)
+    }
+
     pub fn components(self) -> Vec<Name> {
         self.0.split('.').map(Name::new).collect()
     }

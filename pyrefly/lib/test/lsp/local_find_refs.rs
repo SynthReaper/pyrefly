@@ -2486,3 +2486,151 @@ lib:2:5
         .trim_start(),
     );
 }
+
+// Every name that refers to a module finds the same references: the module's name in each import, and
+// the names that an import binds to it. The definition of the module is the start of its file, which
+// is not one of them, because no name is there: line 1 of `foo` is not in the report.
+#[test]
+fn references_to_module() {
+    assert_eq!(
+        references_from_each_occurrence(
+            &[
+                ("foo", "x = 1\nclass C: ...\n"),
+                (
+                    "main",
+                    "import foo\n__all__ = [\"foo\"]\ny: \"foo.C\" = foo.C()\n",
+                ),
+                (
+                    "other",
+                    "from foo import x, __file__\nimport foo as f\nprint(f.x, f.__file__)\n",
+                ),
+                ("through", "from main import foo\nprint(foo.x)\n"),
+                (
+                    "fallback",
+                    "try:\n    import foo\nexcept ImportError:\n    foo = None\nprint(foo)\n",
+                ),
+            ],
+            "foo",
+        ),
+        r#"
+main:1:8, main:2:13, main:3:5, main:3:14, other:1:6, other:2:8, through:1:18, through:2:7, fallback:2:12, fallback:5:7
+  fallback:2:     import [foo]
+  fallback:5: print([foo])
+  main:1: import [foo]
+  main:2: __all__ = ["[foo]"]
+  main:3: y: "[foo].C" = [foo].C()
+  other:1: from [foo] import x, __file__
+  other:2: import [foo] as f
+  through:1: from main import [foo]
+  through:2: print([foo].x)
+
+fallback:4:5
+  fallback:4:     [foo] = None
+  fallback:5: print([foo])
+"#
+        .trim_start(),
+    );
+}
+
+// Bug: only the definition of `__file__`, which every module has, is found, not its references. The
+// definition is the start of the module's file, as the module's own is, but the references to the
+// module are not references to `__file__`.
+#[test]
+fn references_to_module_dunder_name() {
+    assert_eq!(
+        references_from_each_occurrence(
+            &[
+                ("foo", "x = 1\n"),
+                (
+                    "main",
+                    "import foo\nfrom foo import __file__\nprint(foo.__file__, __file__)\n",
+                ),
+            ],
+            "__file__",
+        ),
+        r#"
+main:2:17, main:3:11, main:3:21
+  foo:1: []x = 1
+"#
+        .trim_start(),
+    );
+}
+
+// `import foo.bar` names the package `foo` as well as its submodule. `from foo.bar import x` does so
+// too, though it does not depend on the contents of `foo`.
+#[test]
+fn references_to_package_and_submodule() {
+    let files = [
+        ("foo", ""),
+        ("foo.bar", "x = 1\n"),
+        (
+            "foo.baz",
+            "from . import bar\nfrom .bar import x\nprint(bar.x)\n",
+        ),
+        ("main", "import foo.bar\nprint(foo.bar.x)\n"),
+        ("other", "from foo import bar\nprint(bar.x)\n"),
+        ("only", "from foo.bar import x\n"),
+        (
+            "spaced",
+            "import foo . bar\nimport foo.\\\n    bar\nprint(foo . bar . x)\n",
+        ),
+    ];
+    assert_eq!(
+        references_from_each_occurrence(&files, "foo"),
+        r#"
+main:1:8, main:2:7, other:1:6, only:1:6, spaced:1:8, spaced:2:8, spaced:4:7
+  main:1: import [foo].bar
+  main:2: print([foo].bar.x)
+  only:1: from [foo].bar import x
+  other:1: from [foo] import bar
+  spaced:1: import [foo] . bar
+  spaced:2: import [foo].\
+  spaced:4: print([foo] . bar . x)
+"#
+        .trim_start(),
+    );
+    assert_eq!(
+        references_from_each_occurrence(&files, "bar"),
+        r#"
+foo.baz:1:15, foo.baz:2:7, foo.baz:3:7, main:1:12, main:2:11, other:1:17, other:2:7, only:1:10, spaced:1:14, spaced:3:5, spaced:4:13
+  foo.baz:1: from . import [bar]
+  foo.baz:2: from .[bar] import x
+  foo.baz:3: print([bar].x)
+  main:1: import foo.[bar]
+  main:2: print(foo.[bar].x)
+  only:1: from foo.[bar] import x
+  other:1: from foo import [bar]
+  other:2: print([bar].x)
+  spaced:1: import foo . [bar]
+  spaced:3:     [bar]
+  spaced:4: print(foo . [bar] . x)
+"#
+        .trim_start(),
+    );
+}
+
+// Bug: the name in a `global` or `nonlocal` statement is a reference to the module too.
+#[test]
+fn references_to_module_leave_out_global_statement() {
+    assert_eq!(
+        references_from_each_occurrence(
+            &[
+                ("foo", "x = 1\n"),
+                (
+                    "main",
+                    "import foo\ndef f():\n    global foo\n    print(foo.x)\n    foo = None\n",
+                ),
+            ],
+            "foo",
+        ),
+        r#"
+main:1:8, main:3:12, main:4:11
+  main:1: import [foo]
+  main:4:     print([foo].x)
+
+main:5:5
+  main:5:     [foo] = None
+"#
+        .trim_start(),
+    );
+}

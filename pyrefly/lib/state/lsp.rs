@@ -45,6 +45,7 @@ use pyrefly_types::env::TypeEnv;
 use pyrefly_types::function::FuncMetadata;
 use pyrefly_types::function::FunctionKind;
 use pyrefly_types::function::PropertyRole;
+use pyrefly_types::globals::ImplicitGlobal;
 use pyrefly_types::known_class::KnownClass;
 use pyrefly_types::literal::Lit;
 use pyrefly_types::module::ModuleType;
@@ -666,6 +667,14 @@ pub(crate) enum DefinitionMetadata {
 }
 
 impl DefinitionMetadata {
+    /// Whether a definition at `range` is a module itself, which is defined at the start of its file.
+    /// A name that an import binds to a module has the kind of a module too, but a range of its own,
+    /// and `__file__`, which every module has, is defined at the start of the file too, but is a
+    /// constant.
+    fn is_module(&self, range: TextRange) -> bool {
+        self.symbol_kind() == Some(SymbolKind::Module) && range == TextRange::default()
+    }
+
     pub(crate) fn symbol_kind(&self) -> Option<SymbolKind> {
         match self {
             DefinitionMetadata::Attribute => Some(SymbolKind::Attribute),
@@ -3092,8 +3101,16 @@ impl<'a> Transaction<'a> {
             if &x.name == name {
                 let (definition, doc_ranges) =
                     self.resolve_attribute_definition(handle, &x.name, x.definition, preference)?;
+                // An attribute that is defined at the start of a file is a module, as `b` in `a.b`,
+                // unless every module has it, as `__file__`.
+                let is_module = definition.range == TextRange::default()
+                    && !ImplicitGlobal::implicit_globals(false).any(|global| global.name() == name);
                 Some(FindDefinitionItemWithDocstring {
-                    metadata: DefinitionMetadata::Attribute,
+                    metadata: if is_module {
+                        DefinitionMetadata::Module
+                    } else {
+                        DefinitionMetadata::Attribute
+                    },
                     definition_range: definition.range,
                     module: definition.module,
                     doc_ranges,
@@ -5781,17 +5798,42 @@ impl<'a> Transaction<'a> {
         let index = self.get_solutions(handle)?.get_index()?;
         let index = index.lock();
         let matches_definition = definition_matcher(module, definition_range);
+        let preference = FindPreference {
+            import_behavior: ImportBehavior::StopAtRenamedImports,
+            ..Default::default()
+        };
+        let is_module = definition_metadata.is_module(definition_range);
         let mut references = Vec::new();
 
-        // An imported name resolves to a definition with that name, since an import under another name
-        // is a definition of its own here. The exceptions are a module, which has no name in its own
-        // file, and a module's `__getattr__`, which defines each name that the module does not. Most
-        // of a file's imports have other names, and comparing names is much faster than resolving
-        // imports.
-        let is_module = matches!(definition_metadata, DefinitionMetadata::Module);
-        let may_refer = |imported_name: &Name| {
-            is_module || imported_name == definition_name || *definition_name == dunder::GETATTR
+        // An imported name resolves to a definition with that name, or to a module whose name ends with
+        // it, since an import under another name is a definition of its own here. The exceptions are
+        // `pkg.__init__`, which is the module `pkg` too, and a module's `__getattr__`, which defines
+        // each name that the module does not. Most of a file's imports have other names, and comparing
+        // names is much faster than resolving imports.
+        let module_name = module.name();
+        let name = if is_module {
+            module_name.last_component()
+        } else {
+            definition_name.as_str()
         };
+        let may_refer = |imported: &str| {
+            imported == name
+                || name == dunder::GETATTR.as_str()
+                || is_module && [imported, name].contains(&dunder::INIT.as_str())
+        };
+        if is_module {
+            for (imported, ranges) in &index.module_references {
+                if may_refer(imported.last_component())
+                    && self
+                        .import_handle_with_preference(handle, *imported, preference)
+                        .is_some_and(|imported| {
+                            imported.path().as_path() == module.path().as_path()
+                        })
+                {
+                    references.extend(ranges.iter().copied());
+                }
+            }
+        }
         // An import resolves to a module or to a name that its module exports, so resolving
         // this file's imports cannot find a class member, for example.
         if is_module
@@ -5803,17 +5845,14 @@ impl<'a> Transaction<'a> {
                 .externally_defined_variable_references
                 .iter()
                 .chain(&index.renamed_imports)
-                .filter(|((_, imported_name), _)| may_refer(imported_name))
+                .filter(|((_, imported_name), _)| may_refer(imported_name.as_str()))
             {
                 if let Some((imported_handle, resolved_name, export)) = self
                     .resolve_named_import_until(
                         handle,
                         *imported_module_name,
                         imported_name.clone(),
-                        FindPreference {
-                            import_behavior: ImportBehavior::StopAtRenamedImports,
-                            ..Default::default()
-                        },
+                        preference,
                         Some(module.path().as_path()),
                     )
                     && imported_handle.path().as_path() == module.path().as_path()
@@ -6089,7 +6128,11 @@ impl<'a> Transaction<'a> {
             definition_metadata,
             DefinitionMetadata::Attribute | DefinitionMetadata::VariableOrAttribute(_)
         );
-        let mut references = if handle.path() != module.path() {
+        // A module's own file can refer to it only through an import, as other files do. The
+        // definition of a module is not a name, so it is not among the references.
+        let is_external =
+            handle.path() != module.path() || definition_metadata.is_module(definition_range);
+        let mut references = if is_external {
             self.local_references_from_external_definition(
                 handle,
                 &definition_metadata,
@@ -7027,6 +7070,8 @@ trait RdepTransaction {
     fn bindings_metadata(&self, handle: &Handle) -> Option<Arc<BindingsMetadata>>;
     fn module_info(&self, handle: &Handle) -> Option<Module>;
     fn transitive_rdeps(&self, handle: Handle) -> HashSet<Handle>;
+    /// See `Transaction::get_importers`.
+    fn importers(&self, names: &SmallSet<ModuleName>) -> Vec<Handle>;
     fn run_for_handles(&mut self, handles: &[Handle], require: Require) -> Result<(), Cancelled>;
     fn canonical_reference_range(
         &self,
@@ -7092,6 +7137,10 @@ impl<'a> RdepTransaction for Transaction<'a> {
 
     fn transitive_rdeps(&self, handle: Handle) -> HashSet<Handle> {
         self.get_transitive_rdeps(handle)
+    }
+
+    fn importers(&self, names: &SmallSet<ModuleName>) -> Vec<Handle> {
+        self.get_importers(names)
     }
 
     fn run_for_handles(&mut self, handles: &[Handle], require: Require) -> Result<(), Cancelled> {
@@ -7183,6 +7232,10 @@ impl<'a> RdepTransaction for CancellableTransaction<'a> {
         self.as_ref().get_transitive_rdeps(handle)
     }
 
+    fn importers(&self, names: &SmallSet<ModuleName>) -> Vec<Handle> {
+        self.as_ref().get_importers(names)
+    }
+
     fn run_for_handles(&mut self, handles: &[Handle], require: Require) -> Result<(), Cancelled> {
         self.run(handles, require, None)
     }
@@ -7272,10 +7325,13 @@ fn find_child_implementations_impl<T: RdepTransaction>(
         .collect()
 }
 
+/// The files that may refer to `definition`: those that depend on its module and, if `is_module`, so
+/// that the definition is the module itself, those that name it in an import.
 fn compute_transitive_rdeps_for_definition_impl<T: RdepTransaction>(
     transaction: &mut T,
     sys_info: SysInfo,
     definition: &TextRangeWithModule,
+    is_module: bool,
 ) -> Result<Vec<Handle>, Cancelled> {
     if transaction.is_cancelled() {
         return Err(Cancelled);
@@ -7309,6 +7365,15 @@ fn compute_transitive_rdeps_for_definition_impl<T: RdepTransaction>(
             rdeps
         }
     };
+    if is_module {
+        // The module has a name from each import root that its file is under.
+        let names = transitive_rdeps
+            .iter()
+            .filter(|handle| handle.path().as_path() == definition.module.path().as_path())
+            .map(|handle| handle.module())
+            .collect();
+        transitive_rdeps.extend(transaction.importers(&names));
+    }
     // Existing memory candidates take precedence, including the definition in an import cycle.
     for filesystem_handle in transitive_rdeps
         .iter()
@@ -7381,7 +7446,7 @@ fn process_rdeps_with_definition_impl<T: RdepTransaction, R>(
     process_fn: impl FnMut(&mut T, &Handle, &TextRangeWithModule) -> Option<R>,
 ) -> Result<Vec<R>, Cancelled> {
     let candidate_handles =
-        compute_transitive_rdeps_for_definition_impl(transaction, sys_info, definition)?;
+        compute_transitive_rdeps_for_definition_impl(transaction, sys_info, definition, false)?;
 
     process_candidate_handles_with_definition_impl(
         transaction,
@@ -7592,8 +7657,12 @@ fn find_global_references_by_handle_impl<T: RdepTransaction>(
         )));
     let mut results = Vec::new();
     for (definition, requested_definition, options, dispatch_ancestors) in definitions {
-        let candidate_handles =
-            compute_transitive_rdeps_for_definition_impl(transaction, sys_info, &definition)?;
+        let candidate_handles = compute_transitive_rdeps_for_definition_impl(
+            transaction,
+            sys_info,
+            &definition,
+            definition_kind.is_module(definition.range),
+        )?;
         if definition_kind.symbol_kind() == Some(SymbolKind::Parameter) {
             // Keyword argument references require each candidate's AST and bindings to resolve the
             // callee and refine the argument back to this parameter.
@@ -7749,8 +7818,12 @@ impl<'a> CancellableTransaction<'a> {
         };
         let definition =
             TextRangeWithModule::new(module.dupe(), TextRange::empty(TextSize::new(0)));
-        let candidates =
-            compute_transitive_rdeps_for_definition_impl(self, *handle.sys_info(), &definition)?;
+        let candidates = compute_transitive_rdeps_for_definition_impl(
+            self,
+            *handle.sys_info(),
+            &definition,
+            false,
+        )?;
         let mut methods = HashMap::new();
         let filesystem_handle = match module.path().details() {
             ModulePathDetails::Memory(path) => {
