@@ -3373,7 +3373,11 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         errors: &ErrorCollector,
         context: Option<&dyn Fn() -> ErrorContext>,
     ) -> TypeInfo {
-        TypeInfo::at_facet(base, &FacetKind::Attribute(attr_name.clone()), || {
+        let facet = FacetKind::Attribute(attr_name.clone());
+        if self.current().tracing_enabled() && base.type_at_facet(&facet).is_some() {
+            self.record_narrowed_property_getter(base.ty(), attr_name, range);
+        }
+        TypeInfo::at_facet(base, &facet, || {
             self.attr_infer_for_type(base.ty(), attr_name, range, errors, context)
         })
     }

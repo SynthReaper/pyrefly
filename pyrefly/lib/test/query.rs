@@ -879,6 +879,98 @@ def foo(c: C, k: K) -> None:
 }
 
 #[test]
+fn test_callees_narrowed_property_reads() {
+    let tdir = TempDir::new().unwrap();
+    let file_path = tdir.path().join("main.py");
+    let code = r#"
+class Foo:
+    @property
+    def flag(self) -> bool: ...
+    @property
+    def item(self) -> int | None: ...
+
+class Bar(Foo):
+    @property
+    def foo(self) -> Foo: ...
+    plain: int | None
+
+def stored_condition(bar: Bar) -> bool:
+    ok = bar.foo.flag
+    size = 1 if ok else 2
+    return bar.foo.flag
+
+def direct_condition(bar: Bar) -> bool:
+    if bar.foo.flag:
+        return bar.foo.flag
+    return bar.foo.flag
+
+def inherited(bar: Bar) -> int:
+    return bar.item if bar.item is not None else 0
+
+def narrowed_chain(bar: Bar) -> bool:
+    return bar.foo.item is not None and bar.foo.flag
+
+def optional(foo: Foo | None) -> int:
+    return foo.item if foo is not None and foo.item is not None else 0
+
+def in_lambda(foo: Foo) -> bool:
+    return foo.flag and (lambda: foo.flag)()
+
+def field(bar: Bar) -> int:
+    return bar.plain if bar.plain is not None else 0
+"#;
+    fs_anyhow::write(&file_path, code).unwrap();
+
+    let query = create_query();
+    let module_name = ModuleName::from_str("main");
+    let path = ModulePath::filesystem(file_path);
+    let errors = query.add_files(vec![(module_name, path.clone())]);
+    assert!(errors.is_empty(), "Unexpected errors: {errors:?}");
+
+    // A property's getter runs on every read, so each read reports it, whether the type of the
+    // read comes from the getter or from a narrowing. A field has no getter.
+    let lines: Vec<&str> = code.lines().collect();
+    let mut callees = query
+        .get_callees_with_location(module_name, path, None)
+        .unwrap();
+    callees.sort_by_key(|(range, _)| (range.start_line, range.start_col, range.end_col));
+    let getters: Vec<String> = callees
+        .iter()
+        .map(|(range, callee)| {
+            let line = range.start_line.get();
+            let read = &lines[line as usize - 1][range.start_col as usize..range.end_col as usize];
+            let class = callee.class_name.as_deref().unwrap();
+            format!("{line}: {read} -> {} on {class}", callee.target)
+        })
+        .collect();
+    assert_eq!(
+        getters,
+        [
+            "14: bar.foo -> main.Bar.foo on main.Bar",
+            "14: bar.foo.flag -> main.Foo.flag on main.Foo",
+            "16: bar.foo -> main.Bar.foo on main.Bar",
+            "16: bar.foo.flag -> main.Foo.flag on main.Foo",
+            "19: bar.foo -> main.Bar.foo on main.Bar",
+            "19: bar.foo.flag -> main.Foo.flag on main.Foo",
+            "20: bar.foo -> main.Bar.foo on main.Bar",
+            "20: bar.foo.flag -> main.Foo.flag on main.Foo",
+            "21: bar.foo -> main.Bar.foo on main.Bar",
+            "21: bar.foo.flag -> main.Foo.flag on main.Foo",
+            "24: bar.item -> main.Foo.item on main.Bar",
+            "24: bar.item -> main.Foo.item on main.Bar",
+            "27: bar.foo -> main.Bar.foo on main.Bar",
+            "27: bar.foo.item -> main.Foo.item on main.Foo",
+            "27: bar.foo -> main.Bar.foo on main.Bar",
+            "27: bar.foo.flag -> main.Foo.flag on main.Foo",
+            "30: foo.item -> main.Foo.item on main.Foo",
+            "30: foo.item -> main.Foo.item on main.Foo",
+            "33: foo.flag -> main.Foo.flag on main.Foo",
+            "33: foo.flag -> main.Foo.flag on main.Foo",
+        ]
+    );
+}
+
+#[test]
 fn test_callees_final_stub_class_constructor_in_gather() {
     let tdir = TempDir::new().unwrap();
     let main_path = tdir.path().join("main.py");

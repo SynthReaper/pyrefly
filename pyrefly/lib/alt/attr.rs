@@ -977,6 +977,25 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         )
     }
 
+    /// Record the getter that a read of a narrowed property runs. The narrowed type is the type
+    /// of the read, so inferring it does not look up the property.
+    pub(crate) fn record_narrowed_property_getter(
+        &self,
+        base: &Type,
+        attr_name: &Name,
+        range: TextRange,
+    ) {
+        let Some(attr_base) = self.as_attribute_base(base.clone()) else {
+            return;
+        };
+        let (found, _, _) = self.lookup_attr(attr_base, attr_name).decompose();
+        for (attr, _, _) in found {
+            if let Attribute::ClassAttribute(ClassAttribute::Property(getter, _, _)) = attr {
+                self.record_property_getter(range, &getter);
+            }
+        }
+    }
+
     /// If `attr_name` on `base_type` resolves to a property or descriptor with a setter,
     /// returns the getter type for hover display if the property/descriptor is asymmetric
     /// compared to `setter_type`.
