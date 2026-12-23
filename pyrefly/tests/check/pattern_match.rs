@@ -588,6 +588,77 @@ def f0(x: A | B):
 "#,
 );
 
+// https://github.com/pyrefly-org/pyrefly/issues/5996
+testcase!(
+    test_match_variable_subscript,
+    TestEnv::new().enable_non_exhaustive_match_open_type_error(),
+    r#"
+from typing import Literal, assert_type
+
+class A: ...
+class B: ...
+
+def direct(items: dict[int, A | B], key: int) -> int:
+    match items[key]:
+        case A(): return 1
+        case B(): return 2
+
+def shadow(items: dict[str, A | B], key: str) -> int:
+    match items[key]:
+        case A() as items: return 1
+        case B(): return 2
+
+def incomplete(items: list[A | B], key: int) -> int:  # E: missing an explicit `return`
+    match items[key]:  # E: Missing cases: B
+        case A(): return 1
+        case A(): return 2  # E: Case pattern can never match
+
+def known_key(items: dict[int, A | B], key: Literal[0]) -> None:
+    match items[key]:
+        case A(): assert_type(items[0], A)
+        case other: assert_type(other, B)
+"#,
+);
+
+testcase!(
+    test_match_subscript_guard_rereads_item,
+    r#"
+from typing import Literal
+
+class Items:
+    def __getitem__(self, key: int) -> int | str: ...
+
+def f(items: Items, key: Literal[0]) -> int:  # E: missing an explicit `return`
+    match items[key]:
+        case int() if isinstance(items[key], int): return 1
+        case str(): return 2
+
+def fallback(items: Items, key: int) -> int:
+    match items[key]:
+        case int() if isinstance(items[key], int): return 1
+        case int() as saved: return saved
+        case str(): return 2
+"#,
+);
+
+testcase!(
+    test_match_expression_sequence_fallthrough,
+    r#"
+from typing import Never
+
+class NotSequence:
+    def __getitem__(self, key: int) -> Never: ...
+
+def subscript(items: list[tuple[int] | NotSequence], key: int) -> int:  # E: missing an explicit `return`
+    match items[key]:
+        case (int(),): return 1
+
+def call(items: list[tuple[int] | NotSequence]) -> int:  # E: missing an explicit `return`
+    match items.pop():
+        case (int(),): return 1
+"#,
+);
+
 testcase!(
     test_match_await_exhaustive_no_implicit_return,
     r#"

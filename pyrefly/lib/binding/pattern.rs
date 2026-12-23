@@ -119,10 +119,9 @@ enum MatchSubject {
     None,
     /// A single match subject (e.g., `match x:`).
     Single(NarrowingSubject),
-    /// A local-only subject for matching non-name expressions (e.g., `match await f():`).
-    /// Python evaluates the subject once before matching, so we need a stable internal
-    /// subject for branch narrowing while diagnostics still point at the source expression.
-    Synthetic { display_subject_range: TextRange },
+    /// Coverage uses the evaluated value of an expression such as a call or a variable subscript.
+    /// A variable subscript can also narrow its container within a case.
+    Expression(Option<NarrowingSubject>),
     /// Per-element subjects from a fixed-arity tuple match (e.g., `match x, y:`).
     /// Each element retains the value binding from its evaluation to detect later writes.
     Tuple {
@@ -136,20 +135,17 @@ impl MatchSubject {
     fn as_single(&self) -> Option<&NarrowingSubject> {
         match self {
             MatchSubject::Single(s) => Some(s),
+            MatchSubject::Expression(subject) => subject.as_ref(),
             MatchSubject::Tuple { alias, .. } => alias.as_ref(),
             _ => Option::None,
         }
-    }
-
-    fn is_synthetic(&self) -> bool {
-        matches!(self, MatchSubject::Synthetic { .. })
     }
 
     /// Whether narrowing can be stored on the evaluated match subject itself.
     fn has_local_subject(&self) -> bool {
         matches!(
             self,
-            MatchSubject::Synthetic { .. } | MatchSubject::Tuple { .. }
+            MatchSubject::Expression(_) | MatchSubject::Tuple { .. }
         )
     }
 
@@ -164,16 +160,6 @@ impl MatchSubject {
             narrow_ops.and_subject(Some((op, range)));
         }
         narrow_ops
-    }
-
-    fn subject_range(&self, fallback: TextRange) -> TextRange {
-        match self {
-            MatchSubject::Synthetic {
-                display_subject_range,
-                ..
-            } => *display_subject_range,
-            _ => fallback,
-        }
     }
 }
 
@@ -529,7 +515,7 @@ impl<'a> BindingsBuilder<'a> {
                                 );
                             }
                         }
-                        if original_subject.is_synthetic()
+                        if matches!(original_subject, MatchSubject::Expression(_))
                             && let Some((alias_op, range)) = own_ops[0].clone()
                         {
                             narrow_ops.and_subject(Some((alias_op, range)));
@@ -762,7 +748,10 @@ impl<'a> BindingsBuilder<'a> {
                                         }
                                     }
                                 }
-                                MatchSubject::Single(subject) if !seen_star => {
+                                MatchSubject::Single(subject)
+                                | MatchSubject::Expression(Some(subject))
+                                    if !seen_star =>
+                                {
                                     MatchSubject::Single(
                                         subject
                                             .clone()
@@ -1188,13 +1177,29 @@ impl<'a> BindingsBuilder<'a> {
                 alias: None,
             }
         } else {
-            match expr_to_subjects(&x.subject).first() {
-                Some(s) => MatchSubject::Single(s.clone()),
-                None => MatchSubject::Synthetic {
-                    display_subject_range: x.subject.range(),
-                },
+            let subject = expr_to_subjects(&x.subject).into_iter().next();
+            if let Some(NarrowingSubject::Facets(_, facet)) = &subject
+                && facet
+                    .chain
+                    .facets()
+                    .iter()
+                    .any(|kind| matches!(kind, UnresolvedFacetKind::VariableSubscript(_)))
+            {
+                MatchSubject::Expression(subject)
+            } else {
+                subject.map_or(MatchSubject::Expression(None), MatchSubject::Single)
             }
         };
+        let coverage =
+            |scope: &NarrowOps, local: &Option<(NarrowOp, TextRange)>| match &match_subject {
+                MatchSubject::Single(s) => scope
+                    .0
+                    .get(s.name())
+                    .cloned()
+                    .map(|op| (Some(s.clone()), op)),
+                MatchSubject::Expression(_) => local.clone().map(|op| (None, op)),
+                MatchSubject::Tuple { .. } | MatchSubject::None => None,
+            };
         let mut exhaustive = false;
         self.start_clauses_fork(x.range);
         // The negations of the cases narrow the value that the subject's name has when the
@@ -1270,7 +1275,7 @@ impl<'a> BindingsBuilder<'a> {
             // is already the projected `self.a` expression.
             // The negations passed to the reachability check are unprojected, to match the
             // coordinates of `narrow_ops_for_case`.
-            let prev_narrow = if let Some(narrowing_subject) = match_subject.as_single()
+            let prev_narrow = if let MatchSubject::Single(narrowing_subject) = &match_subject
                 && let Some((narrow_op, op_range)) =
                     negated_prev_ops.0.get(narrowing_subject.name())
                 && let Some(projected_narrow_op) = narrow_op.rebase_onto_subject(narrowing_subject)
@@ -1297,13 +1302,17 @@ impl<'a> BindingsBuilder<'a> {
                         declared_subject_idx: subject_idx,
                     })),
                 ),
-                None if match_subject.as_single().is_some() && !negated_prev_ops.0.is_empty() => (
-                    self.insert_binding(
-                        Key::PatternNarrow(case_range),
-                        Binding::Expr(None, Box::new(*subject_expr.clone())),
-                    ),
-                    None,
-                ),
+                None if matches!(match_subject, MatchSubject::Single(_))
+                    && !negated_prev_ops.0.is_empty() =>
+                {
+                    (
+                        self.insert_binding(
+                            Key::PatternNarrow(case_range),
+                            Binding::Expr(None, Box::new(*subject_expr.clone())),
+                        ),
+                        None,
+                    )
+                }
                 None => (subject_idx, None),
             };
             let test_start = self.start_test();
@@ -1317,25 +1326,15 @@ impl<'a> BindingsBuilder<'a> {
             // Reachability is checked before the guard is bound (below). This is
             // intentional: if the pattern itself can never match the subject type,
             // the case is unreachable regardless of any guard condition.
-            let reachability = match match_subject.as_single() {
-                Some(narrowing_subject) => new_narrow_ops
-                    .scope
-                    .0
-                    .get(narrowing_subject.name())
-                    .map(|(op, range)| (Some(narrowing_subject.clone()), op.clone(), *range)),
-                None if match_subject.is_synthetic() => new_narrow_ops
-                    .subject
-                    .as_ref()
-                    .map(|(op, range)| (None, op.clone(), *range)),
-                None => None,
-            };
-            if let Some((narrowing_subject, op, range)) = reachability {
+            if let Some((narrowing_subject, op)) =
+                coverage(&new_narrow_ops.scope, &new_narrow_ops.subject)
+            {
                 self.insert_binding(
                     KeyExpect::MatchCaseReachability(case_range),
                     BindingExpect::MatchCaseReachability {
                         subject_idx: case_subject_idx,
                         narrowing_subject,
-                        narrow_ops_for_case: Box::new((op, range)),
+                        narrow_ops_for_case: Box::new(op),
                         prev_case_negations,
                         case_range,
                     },
@@ -1428,49 +1427,47 @@ impl<'a> BindingsBuilder<'a> {
                 mem::take(&mut latest_false_path),
                 NarrowUseLocation::End(x.range),
             );
-            let narrow_entries = if match_subject.has_local_subject()
-                && let Some((op, range)) = &negated_prev_subject
+            if let Some((narrowing_subject, op)) =
+                coverage(&negated_prev_ops, &negated_prev_subject)
             {
-                vec![(subject_idx, Box::new(op.clone()), *range)]
-            } else if let Some(subject) = match_subject.as_single()
-                && let Some(idx) = subject_start_idx
-                && let Some((op, range)) = negated_prev_ops.0.get(subject.name())
-            {
-                let idx = self.flow_idx_key(subject.name(), idx);
-                vec![(idx, Box::new(op.clone()), *range)]
-            } else {
-                self.build_narrow_entries(&negated_prev_ops)
-            };
-            let fallthrough = match match_subject.as_single() {
-                Some(narrowing_subject) => negated_prev_ops
-                    .0
-                    .get(narrowing_subject.name())
-                    .map(|(op, range)| (Some(narrowing_subject.clone()), op.clone(), *range)),
-                None if match_subject.is_synthetic() => negated_prev_subject
-                    .as_ref()
-                    .map(|(op, range)| (None, op.clone(), *range)),
-                None => None,
-            };
-            if let Some((narrowing_subject, op, range)) = fallthrough {
                 self.insert_binding(
                     KeyExpect::MatchExhaustiveness(x.range),
                     BindingExpect::MatchExhaustiveness {
                         subject_idx,
                         narrowing_subject,
-                        narrow_ops_for_fall_through: Box::new((op, range)),
-                        subject_range: match_subject.subject_range(x.subject.range()),
-                        show_subject_expr: match_subject.is_synthetic(),
+                        narrow_ops_for_fall_through: Box::new(op),
+                        subject_range: x.subject.range(),
+                        show_subject_expr: matches!(match_subject, MatchSubject::Expression(_)),
                     },
                 );
             }
-            // Always create Key::Exhaustive binding for return analysis and control-flow checks.
-            let exhaustive_key = self.insert_binding(
-                Key::Exhaustive(ExhaustivenessKind::Match, x.range),
-                Binding::Exhaustive(Box::new(ExhaustiveBinding {
-                    kind: ExhaustivenessKind::Match,
-                    narrow_entries,
-                })),
-            );
+            let binding = match (&match_subject, negated_prev_subject) {
+                // A field can narrow to `Never` while the subject itself is still possible.
+                (MatchSubject::Expression(_), Some((op, range))) => {
+                    Binding::Narrow(subject_idx, Box::new(op), NarrowUseLocation::Span(range))
+                }
+                (subject, negations) => {
+                    let narrow_entries = if subject.has_local_subject()
+                        && let Some((op, range)) = negations
+                    {
+                        vec![(subject_idx, Box::new(op), range)]
+                    } else if let Some(subject) = subject.as_single()
+                        && let Some(idx) = subject_start_idx
+                        && let Some((op, range)) = negated_prev_ops.0.get(subject.name())
+                    {
+                        let idx = self.flow_idx_key(subject.name(), idx);
+                        vec![(idx, Box::new(op.clone()), *range)]
+                    } else {
+                        self.build_narrow_entries(&negated_prev_ops)
+                    };
+                    Binding::Exhaustive(Box::new(ExhaustiveBinding {
+                        kind: ExhaustivenessKind::Match,
+                        narrow_entries,
+                    }))
+                }
+            };
+            let exhaustive_key =
+                self.insert_binding(Key::Exhaustive(ExhaustivenessKind::Match, x.range), binding);
             self.finish_non_exhaustive_fork(&NarrowOps::new(), Some(exhaustive_key));
         }
     }
