@@ -11,6 +11,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::iter;
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::path::PathBuf;
 use std::ptr;
@@ -417,6 +418,10 @@ pub(crate) struct FindPreference {
     pub(crate) prefer_pyi: bool,
     /// Allow conftest navigation without changing parameter identity for reference operations.
     pub(crate) follow_pytest_conftest: bool,
+    /// When true, a read of a name finds every definition that it may see, nearest first, as both
+    /// functions after `if c: def foo(): ...` with an `else` that defines `foo` too. When false
+    /// (the default), it finds the nearest one, which suits features that need one symbol.
+    pub(crate) every_definition: bool,
     /// When true (the default), if the cursor is on a name/attribute in call
     /// position, resolve through `__init__`/`__new__`/`__call__` dunders
     /// instead of returning the class or variable definition. Set to false
@@ -450,6 +455,7 @@ impl Default for FindPreference {
             import_behavior: ImportBehavior::JumpThroughEverything,
             prefer_pyi: true,
             follow_pytest_conftest: false,
+            every_definition: false,
             resolve_call_dunders: true,
             replacement_policy: ImportReplacementPolicy::Respect,
             disable_style_fallback: false,
@@ -2280,12 +2286,19 @@ impl<'a> Transaction<'a> {
                     Some((def_handle, export))
                 }
             }
-            IntermediateDefinition::Rebinding(class) => {
+            IntermediateDefinition::Rebinding(range, class) => {
                 let answers = self.get_answers(handle)?;
                 let bindings = answers.bindings();
                 let class =
                     create_intermediate_definition_from(bindings, bindings.idx_to_key(class))?;
-                self.resolve_intermediate_definition(handle, class, preference)
+                let (def_handle, export) =
+                    self.resolve_intermediate_definition(handle, class, preference)?;
+                let location = if preference.import_behavior == ImportBehavior::StopAtEverything {
+                    range
+                } else {
+                    export.location
+                };
+                Some((def_handle, Export { location, ..export }))
             }
             IntermediateDefinition::Module(import_range, name, is_renamed_import) => {
                 if matches!(preference.import_behavior, ImportBehavior::StopAtEverything)
@@ -2911,7 +2924,9 @@ impl<'a> Transaction<'a> {
     ) -> Result<Option<FindDefinitionItemWithDocstring>, EmptyResponseReason> {
         let def_key = Key::Definition(ShortIdentifier::new(name));
         self.find_export_for_key(handle, &def_key, preference)?
-            .map(|export| self.name_definition_item(export, name))
+            .map(|export| {
+                self.name_definition_item(export, name, DefinitionMetadata::VariableOrAttribute)
+            })
             .transpose()
     }
 
@@ -2928,12 +2943,13 @@ impl<'a> Transaction<'a> {
             },
         ): (Handle, Export),
         name: &Identifier,
+        metadata: fn(Option<SymbolKind>) -> DefinitionMetadata,
     ) -> Result<FindDefinitionItemWithDocstring, EmptyResponseReason> {
         let module_info = self
             .get_module_info(&handle)
             .ok_or(EmptyResponseReason::ModuleInfoNotFound)?;
         Ok(FindDefinitionItemWithDocstring {
-            metadata: DefinitionMetadata::VariableOrAttribute(symbol_kind),
+            metadata: metadata(symbol_kind),
             definition_range: location,
             module: module_info,
             doc_ranges,
@@ -2968,28 +2984,55 @@ impl<'a> Transaction<'a> {
         name: &Identifier,
         preference: FindPreference,
     ) -> Result<Option<FindDefinitionItemWithDocstring>, EmptyResponseReason> {
-        let Some((
-            handle,
-            Export {
-                location,
-                symbol_kind,
-                doc_ranges,
-                ..
-            },
-        )) = self.find_export_for_read(walk, handle, ShortIdentifier::new(name), preference)
-        else {
-            return Ok(None);
-        };
-        let module_info = self
-            .get_module_info(&handle)
-            .ok_or(EmptyResponseReason::ModuleInfoNotFound)?;
-        Ok(Some(FindDefinitionItemWithDocstring {
-            metadata: DefinitionMetadata::Variable(symbol_kind),
-            definition_range: location,
-            module: module_info,
-            doc_ranges,
-            display_name: Some(name.id.to_string()),
-        }))
+        self.find_export_for_read(walk, handle, ShortIdentifier::new(name), preference)
+            .map(|export| self.name_definition_item(export, name, DefinitionMetadata::Variable))
+            .transpose()
+    }
+
+    /// The definitions that the read of `name` may see, nearest first, or only the nearest one
+    /// without `preference.every_definition`.
+    fn find_definitions_for_name_use(
+        &self,
+        handle: &Handle,
+        name: &Identifier,
+        preference: FindPreference,
+    ) -> Result<Vec<FindDefinitionItemWithDocstring>, EmptyResponseReason> {
+        let answers = self
+            .get_answers(handle)
+            .ok_or(EmptyResponseReason::AnswersNotFound)?;
+        let bindings = answers.bindings();
+        let mut walk = bindings.use_def();
+        let nearest =
+            self.find_definition_for_name_use_with_walk(&mut walk, handle, name, preference)?;
+        let mut ends = SmallSet::new();
+        if preference.every_definition
+            && let Some(target) = bindings.read_target(ShortIdentifier::new(name))
+        {
+            let _ = walk.walk(target, |end| {
+                ends.insert(end);
+                ControlFlow::Continue(())
+            });
+        }
+        let others = ends
+            .into_iter()
+            // The walk reaches the nearest definition first.
+            .skip(1)
+            // From the `c` that `import a as c` binds, the walk also reaches `import a.b`, which loads
+            // a submodule of `c` but binds `a`.
+            .filter(|end| {
+                !matches!(bindings.idx_to_key(*end), Key::Import(import) if import.0 != name.id)
+            })
+            .filter_map(|end| {
+                let export = self.key_to_export(&mut walk, handle, end, preference)?;
+                self.name_definition_item(export, name, DefinitionMetadata::Variable)
+                    .ok()
+            });
+        Ok(nearest
+            .into_iter()
+            .chain(others)
+            // Several imports can find the same definition.
+            .unique_by(|item| (item.module.path().dupe(), item.definition_range))
+            .collect())
     }
 
     /// Find `forward` definitions for a PyTorch module instance.
@@ -3824,16 +3867,17 @@ impl<'a> Transaction<'a> {
                         }
                     }
                     ExprContext::Load | ExprContext::Del | ExprContext::Invalid => {
-                        let definition = self.find_definition_for_name_use(handle, &id, preference);
+                        let definitions =
+                            self.find_definitions_for_name_use(handle, &id, preference);
                         // A decorator may give a function a class instance type. Preserve the
                         // function definition instead of navigating to the instance's `__call__`.
-                        let is_function_or_method = match &definition {
-                            Ok(Some(item)) => matches!(
+                        let nearest = definitions.as_ref().ok().and_then(|x| x.first());
+                        let is_function_or_method = nearest.is_some_and(|item| {
+                            matches!(
                                 item.metadata.symbol_kind(),
                                 Some(SymbolKind::Function | SymbolKind::Method)
-                            ),
-                            Ok(None) | Err(_) => false,
-                        };
+                            )
+                        });
                         // If this name is the callee of a call expression, jump
                         // to constructor or __call__ definitions when applicable.
                         if preference.resolve_call_dunders
@@ -3851,13 +3895,12 @@ impl<'a> Transaction<'a> {
                             }
                         }
                         // This is a usage of the variable
-                        match definition? {
-                            Some(item) => Ok(vec1![item]),
-                            None => Err(EmptyResponseReason::DefinitionNotFound {
+                        Vec1::try_from_vec(definitions?).map_err(|_| {
+                            EmptyResponseReason::DefinitionNotFound {
                                 name: id.id.to_string(),
                                 context: DefinitionContext::NameUse,
-                            }),
-                        }
+                            }
+                        })
                     }
                 }
             }
@@ -3934,7 +3977,13 @@ impl<'a> Transaction<'a> {
                         ImportAlias::NoAlias,
                     );
                     self.resolve_intermediate_definition(handle, import, preference)
-                        .map(|export| self.name_definition_item(export, &identifier))
+                        .map(|export| {
+                            self.name_definition_item(
+                                export,
+                                &identifier,
+                                DefinitionMetadata::VariableOrAttribute,
+                            )
+                        })
                         .transpose()?
                 };
                 match definition {
@@ -4252,6 +4301,7 @@ impl<'a> Transaction<'a> {
             FindPreference {
                 prefer_pyi: false,
                 follow_pytest_conftest: true,
+                every_definition: true,
                 replacement_policy: ImportReplacementPolicy::Bypass,
                 include_interpreter_stdlib: true,
                 ..Default::default()
@@ -4368,6 +4418,7 @@ impl<'a> Transaction<'a> {
                 import_behavior: ImportBehavior::StopAtEverything,
                 prefer_pyi: true,
                 follow_pytest_conftest: true,
+                every_definition: true,
                 ..Default::default()
             },
         )?;

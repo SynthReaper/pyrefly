@@ -50,10 +50,10 @@ pub(crate) enum IntermediateDefinition {
     /// The flag records whether the module was bound to an explicit alias.
     Module(TextRange, ModuleName, bool),
     /// An assignment that rebinds the name of a class in the scope of the class, as `C = decorate(C)`
-    /// does after `class C`, with the key of the class. The solver keeps the class as the type that
-    /// later assignments must match, so the name still stands for the class: like an import, the
-    /// assignment leads to another definition.
-    Rebinding(Idx<Key>),
+    /// does after `class C`, with the range of the name and the key of the class. The solver keeps the
+    /// class as the type that later assignments must match, so the name still stands for the class:
+    /// like an import, the assignment leads to another definition.
+    Rebinding(TextRange, Idx<Key>),
 }
 
 /// An edit that imports a single name into a module.
@@ -240,13 +240,19 @@ pub(crate) fn create_intermediate_definition_from(
                 }));
             }
             Binding::NameAssign(assign) if let Some(class) = assign.receiver_idx => {
-                return Some(IntermediateDefinition::Rebinding(class));
+                return Some(IntermediateDefinition::Rebinding(def_key.range(), class));
             }
             Binding::MultiTargetAssign(_, _, _, Some(receiver)) => {
-                return Some(IntermediateDefinition::Rebinding(receiver.idx));
+                return Some(IntermediateDefinition::Rebinding(
+                    def_key.range(),
+                    receiver.idx,
+                ));
             }
             Binding::UnpackedValue(value) if let Some(receiver) = &value.receiver => {
-                return Some(IntermediateDefinition::Rebinding(receiver.idx));
+                return Some(IntermediateDefinition::Rebinding(
+                    def_key.range(),
+                    receiver.idx,
+                ));
             }
             // An implicit global has no source range, so it has no intermediate definition.
             Binding::Global(_) => return None,

@@ -42,6 +42,7 @@ use crate::test::util::code_frame_of_source_at_range;
 use crate::test::util::extract_cursors_for_test;
 use crate::test::util::get_batched_lsp_operations_report;
 use crate::test::util::get_batched_lsp_operations_report_allow_error;
+use crate::test::util::mk_multi_file_state;
 
 fn get_test_report(state: &State, handle: &Handle, position: TextSize) -> String {
     let defs = state
@@ -1802,7 +1803,7 @@ Definition Result:
     );
 }
 
-// Go-to-definition on a read after a loop goes to the value entering the loop, whether or not a
+// Go-to-definition on a read after a loop goes to the value entering the loop first, whether or not a
 // branch merge comes between that value's assignment and the loop.
 #[test]
 fn loop_entering_value_test() {
@@ -1839,12 +1840,18 @@ def bar(xs: list[int], c: bool) -> None:
 Definition Result:
 7 |         x = 1
             ^
+Definition Result:
+10 |                 x += k
+                     ^
 
 22 |         print(x)
                    ^
 Definition Result:
 19 |         x = 1
              ^
+Definition Result:
+21 |             x += k
+                 ^
 "#
         .trim(),
         report.trim(),
@@ -1899,8 +1906,6 @@ def test(flag: bool, x: str | None) -> None:
 #   ^
 "#;
     let report = get_batched_lsp_operations_report(&[("main", code)], get_test_report);
-    // Why didn't it go to the parameter `x`? That's because we don't explore all branches of Phi nodes
-    // in gotodef yet
     assert_eq!(
         r#"
 # main.py
@@ -1909,6 +1914,9 @@ def test(flag: bool, x: str | None) -> None:
 Definition Result:
 5 |         x = y
             ^
+Definition Result:
+2 | def test(flag: bool, x: str | None) -> None:
+                         ^
 "#
         .trim(),
         report.trim(),
@@ -6057,6 +6065,113 @@ fn goto_def_of_global_written_in_function() {
     assert_eq!(report.matches("3 | g = C()").count(), 2, "got: {report}");
 }
 
+// A read finds every definition that it may see, and the nearest one comes first.
+#[test]
+fn goto_def_finds_every_definition_that_reaches_the_read() {
+    let lines = |found: Vec<TextRangeWithModule>| {
+        found
+            .iter()
+            .map(|x| {
+                let line = x.module.to_lsp_position(x.range.start()).line + 1;
+                format!("{} {line}", x.module.name())
+            })
+            .join(", ")
+    };
+    for (code, definition, declaration) in [
+        // Each branch of an `if`.
+        (
+            "if input():\n    def foo(): ...\nelse:\n    def foo(): ...\nfoo()\n#^\n",
+            "main 2, main 4",
+            "main 2, main 4",
+        ),
+        // The value from before a loop, and then the one that its previous iteration left.
+        (
+            "x = 0\nwhile input():\n    print(x)\n    #     ^\n    x = 1\n",
+            "main 1, main 5",
+            "main 1, main 5",
+        ),
+        // An assignment hides the ones before it, and a deletion leaves no value to read.
+        (
+            "x = 0\nx = 1\nif input():\n    del x\nprint(x)\n#     ^\n",
+            "main 2",
+            "main 2",
+        ),
+        // A function sees every value that the variable of the module has.
+        (
+            "x = 0\ndef f():\n    return x\n    #      ^\nx = 1\n",
+            "main 1, main 5",
+            "main 1, main 5",
+        ),
+        // A class body reads the variable of the module where the class has none.
+        (
+            "x = 0\nclass C:\n    if input():\n        x = 1\n    y = x\n    #   ^\n",
+            "main 4, main 1",
+            "main 4, main 1",
+        ),
+        // An import with a fallback, of a module that exists and of modules that do not.
+        (
+            "try:\n    from lib import foo\nexcept ImportError:\n    def foo(): ...\nfoo()\n#^\n",
+            "lib 1, main 4",
+            "main 2, main 4",
+        ),
+        (
+            "try:\n    from missing import foo\nexcept ImportError:\n    def foo(): ...\nfoo()\n#^\n",
+            "main 2, main 4",
+            "main 2, main 4",
+        ),
+        (
+            "try:\n    import missing\nexcept ImportError:\n    missing = None\nmissing\n# ^\n",
+            "main 4",
+            "main 2, main 4",
+        ),
+        // Two imports of one definition.
+        (
+            "if input():\n    from lib import foo\nelse:\n    from lib import foo\nfoo()\n#^\n",
+            "lib 1",
+            "main 2, main 4",
+        ),
+        // An assignment that rebinds a class leads to the class, but declares the name.
+        (
+            "def decorate(c): return c\nclass Foo: ...\nif input():\n    Foo = decorate(Foo)\nx = Foo\n#   ^\n",
+            "main 2",
+            "main 4, main 2",
+        ),
+        // Any other assignment is a definition of its own.
+        ("def foo(): ...\nbar = foo\nbar()\n#^\n", "main 2", "main 2"),
+        // The import of `pkg.sub` loads a submodule of `c`, but binds `pkg`.
+        (
+            "import pkg.sub\nimport pkg as c\nx = c\n#   ^\n",
+            "pkg 1",
+            "main 2",
+        ),
+        (
+            "import pkg as c\nimport pkg.sub\nx = c\n#   ^\n",
+            "pkg 1",
+            "main 1",
+        ),
+        // Imports of a module and of its submodule count as one, the first of them.
+        (
+            "import pkg\nimport pkg.sub\nx = pkg\n#   ^\n",
+            "pkg 1",
+            "main 1",
+        ),
+    ] {
+        let files = [
+            ("main", code),
+            ("lib", "def foo(): ...\n"),
+            ("pkg", ""),
+            ("pkg.sub", ""),
+        ];
+        let (handles, state) = mk_multi_file_state(&files, Require::Exports, false);
+        let position = extract_cursors_for_test(code)[0];
+        let transaction = state.transaction();
+        let definitions = transaction.goto_definition(&handles["main"], position);
+        let declarations = transaction.goto_declaration(&handles["main"], position);
+        assert_eq!(lines(definitions.unwrap()), definition, "{code}");
+        assert_eq!(lines(declarations.unwrap()), declaration, "{code}");
+    }
+}
+
 // An assignment that rebinds a class, as `C = decorate(C)`, leads to the class, also if a call made
 // the class, or if another branch defines a class with the same name.
 #[test]
@@ -6103,6 +6218,9 @@ Definition Result:
 Definition Result:
 15 |     class Base: ...
                ^^^^
+Definition Result:
+18 |     class Base: ...
+               ^^^^
 "#
         .trim(),
         report.trim(),
@@ -6110,8 +6228,7 @@ Definition Result:
 }
 
 // A class body's read of a name that the class may leave unset can find the module's or the
-// builtins' binding instead, but it navigates to the class's binding, as a read after a join
-// navigates to one of the joined bindings.
+// builtins' binding instead, so it navigates to the class's binding first, and then to that one.
 #[test]
 fn goto_def_class_read_that_may_fall_back_to_module() {
     let code = r#"
@@ -6144,24 +6261,36 @@ class Foo:
 Definition Result:
 7 |         foo = 1
             ^^^
+Definition Result:
+3 | foo = 0
+    ^^^
 
 10 |     print(foo)
                ^
 Definition Result:
 7 |         foo = 1
             ^^^
+Definition Result:
+3 | foo = 0
+    ^^^
 
 15 |     print(bar)
                ^
 Definition Result:
 12 |     bar = 1
          ^^^
+Definition Result:
+4 | bar = 0
+    ^^^
 
 19 |     print(len)
                ^
 Definition Result:
 18 |         len = 1
              ^^^
+Definition Result:
+5005 | def len(obj: Sized, /) -> int:
+           ^^^
 "#
         .trim(),
         report.trim(),

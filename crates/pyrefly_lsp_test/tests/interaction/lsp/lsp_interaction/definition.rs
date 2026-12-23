@@ -541,6 +541,47 @@ fn test_go_to_def_relative_path() {
     );
 }
 
+// A name with several definitions gets a list of locations, and one with a single definition gets that
+// location alone.
+#[test]
+fn definition_of_name_with_several_definitions() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("main.py");
+    fs::write(
+        &path,
+        "if input():\n    def foo(): ...\nelse:\n    def foo(): ...\n    def bar(): ...\n    bar()\nfoo()\n",
+    )
+    .unwrap();
+    let uri = Uri::from_file_path(&path).unwrap().to_string();
+    let location = |line: u32| {
+        json!({
+            "uri": uri,
+            "range": {
+                "start": {"line": line, "character": 8},
+                "end": {"line": line, "character": 11},
+            },
+        })
+    };
+
+    let mut interaction = LspInteraction::new();
+    interaction.set_root(root.path().to_path_buf());
+    interaction
+        .initialize(InitializeSettings::default())
+        .unwrap();
+    interaction.client.did_open("main.py");
+    interaction
+        .client
+        .definition("main.py", 6, 0)
+        .expect_response(json!([location(1), location(3)]))
+        .unwrap();
+    interaction
+        .client
+        .definition("main.py", 5, 4)
+        .expect_response(location(4))
+        .unwrap();
+    interaction.shutdown().unwrap();
+}
+
 #[test]
 fn definition_in_builtins() {
     let root = get_test_files_root();

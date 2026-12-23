@@ -2007,7 +2007,7 @@ impl Answers {
                         Some(
                             IntermediateDefinition::Local(_)
                             | IntermediateDefinition::Module(..)
-                            | IntermediateDefinition::Rebinding(_),
+                            | IntermediateDefinition::Rebinding(..),
                         ) => continue,
                         Some(IntermediateDefinition::NamedImport(
                             _import_key,
