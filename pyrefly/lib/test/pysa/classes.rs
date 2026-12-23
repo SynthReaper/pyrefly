@@ -1090,7 +1090,7 @@ fn test_class_id_of_a_class_checked_in_the_importer_environment() {
         .import_handle(&main, ModuleName::from_str("foo"), None)
         .finding()
         .unwrap();
-    assert!(foo.importer_site_package_path().is_some());
+    assert!(foo.importer_environment().is_some());
 
     let handles = [main.dupe(), foo.dupe()];
     let module_ids = ModuleIds::new(&handles);

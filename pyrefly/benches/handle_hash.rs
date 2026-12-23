@@ -33,7 +33,7 @@ struct AllFields(Handle);
 impl Hash for AllFields {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.0.hash(state);
-        self.0.importer_site_package_path().hash(state);
+        self.0.importer_environment().hash(state);
     }
 }
 

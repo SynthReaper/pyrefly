@@ -265,7 +265,7 @@ impl ImportCycles {
                     ModulePathDetails::FileSystem(path) if transaction.has_memory(path) => {
                         let open = imported
                             .for_module(imported.module(), ModulePath::memory((**path).clone()))
-                            .with_importer_site_package_path(imported.importer_site_package_path());
+                            .with_importer_environment(imported.importer_environment());
                         if transaction.get_load(&open).is_some() {
                             open
                         } else {
@@ -286,12 +286,14 @@ impl ImportCycles {
 /// the Python environment that `importer` is checked in.
 fn is_first_party_source(config: &ConfigFile, importer: &Handle, handle: &Handle) -> bool {
     let path = handle.path();
-    let environment = importer.importer_site_package_path();
+    let environment = importer.importer_environment();
     !path.is_interface()
         && !path.is_bundled()
         && !config.is_third_party_path(
             path.as_path(),
-            environment.as_ref().map(|environment| environment.paths()),
+            environment
+                .as_ref()
+                .map(|environment| environment.site_package_path()),
         )
 }
 

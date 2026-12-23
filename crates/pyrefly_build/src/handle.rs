@@ -23,21 +23,26 @@ use starlark_map::StarlarkHasher;
 use static_interner::Intern;
 use static_interner::Interner;
 
-static SITE_PACKAGE_PATH_INTERNER: Interner<Vec<PathBuf>> = Interner::new();
+static IMPORTER_ENVIRONMENT_INTERNER: Interner<ImporterPaths> = Interner::new();
 
-/// The site-package path of a Python environment. Interned so that copying, comparing and
-/// hashing it is cheap. There is about one value per Python environment, so the memory that
-/// interning never frees is negligible.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct ImporterPaths {
+    site_package_path: Vec<PathBuf>,
+}
+
+/// The paths of an importer that a module resolves its own imports with. Interned so that copying,
+/// comparing and hashing it is cheap. There are only a few values per Python environment, so the
+/// memory that interning never frees is negligible.
 #[derive(Clone, Dupe, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SitePackagePath(Intern<Vec<PathBuf>>);
+pub struct ImporterEnvironment(Intern<ImporterPaths>);
 
-impl SitePackagePath {
-    pub fn new(paths: Vec<PathBuf>) -> Self {
-        Self(SITE_PACKAGE_PATH_INTERNER.intern(paths))
+impl ImporterEnvironment {
+    pub fn new(site_package_path: Vec<PathBuf>) -> Self {
+        Self(IMPORTER_ENVIRONMENT_INTERNER.intern(ImporterPaths { site_package_path }))
     }
 
-    pub fn paths(&self) -> &[PathBuf] {
-        &self.0
+    pub fn site_package_path(&self) -> &[PathBuf] {
+        &self.0.site_package_path
     }
 }
 
@@ -52,10 +57,9 @@ struct HandleIdentity {
     /// exact key, so the in-memory and on-disk versions of a file have different handles.
     key: ModuleKey,
     sys_info: SysInfo,
-    /// The site-package path of the Python environment this module is checked in, when that is an
-    /// importer's environment rather than its own config's. One file can therefore have several
-    /// handles.
-    importer_site_package_path: Option<SitePackagePath>,
+    /// The environment this module is checked in, when that is an importer's environment rather
+    /// than its own config's. One file can therefore have several handles.
+    importer_environment: Option<ImporterEnvironment>,
     /// Whether import resolution for this handle and its transitive imports ignores
     /// `replace-imports-with-any` and `replace-untyped-imports-with-any`. Used on demand by IDE
     /// queries while keeping the type-checking view untouched.
@@ -63,11 +67,11 @@ struct HandleIdentity {
 }
 
 impl HandleIdentity {
-    fn fields(&self) -> (ExactModuleKey, SysInfo, Option<SitePackagePath>, bool) {
+    fn fields(&self) -> (ExactModuleKey, SysInfo, Option<ImporterEnvironment>, bool) {
         (
             self.key.exact(),
             self.sys_info,
-            self.importer_site_package_path,
+            self.importer_environment,
             self.ignore_import_replacements,
         )
     }
@@ -123,7 +127,7 @@ impl PartialOrd for Handle {
     }
 }
 
-/// Orders by exact module key, `SysInfo`, importer site-package path and import-replacement
+/// Orders by exact module key, `SysInfo`, importer environment and import-replacement
 /// bypassing, which is the same in every run.
 impl Ord for Handle {
     fn cmp(&self, other: &Self) -> Ordering {
@@ -155,7 +159,7 @@ impl Handle {
             identity: HandleIdentity {
                 key,
                 sys_info,
-                importer_site_package_path: None,
+                importer_environment: None,
                 ignore_import_replacements: false,
             }
             .intern(),
@@ -181,12 +185,12 @@ impl Handle {
         }
     }
 
-    /// This module, checked in the Python environment with site-package path `path`, or in the
-    /// Python environment of its own config if `path` is `None`.
-    pub fn with_importer_site_package_path(self, path: Option<SitePackagePath>) -> Self {
+    /// This module, checked in `environment`, or in the environment of its own config if
+    /// `environment` is `None`.
+    pub fn with_importer_environment(self, environment: Option<ImporterEnvironment>) -> Self {
         Self {
             identity: HandleIdentity {
-                importer_site_package_path: path,
+                importer_environment: environment,
                 ..*self.identity
             }
             .intern(),
@@ -234,8 +238,8 @@ impl Handle {
         &self.identity.deref_static().sys_info
     }
 
-    pub fn importer_site_package_path(&self) -> Option<SitePackagePath> {
-        self.identity.importer_site_package_path
+    pub fn importer_environment(&self) -> Option<ImporterEnvironment> {
+        self.identity.importer_environment
     }
 
     #[expect(dead_code, reason = "preparatory plumbing for an upcoming commit")]

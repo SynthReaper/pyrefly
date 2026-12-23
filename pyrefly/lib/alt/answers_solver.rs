@@ -4843,7 +4843,7 @@ mod scc_tests {
     use std::panic::AssertUnwindSafe;
     use std::panic::catch_unwind;
 
-    use pyrefly_build::handle::SitePackagePath;
+    use pyrefly_build::handle::ImporterEnvironment;
     use pyrefly_types::lit_int::LitInt;
     use pyrefly_types::literal::Lit;
     use vec1::vec1;
@@ -5986,7 +5986,7 @@ mod scc_tests {
             CalcId(
                 own.0
                     .dupe()
-                    .with_importer_site_package_path(Some(SitePackagePath::new(vec![
+                    .with_importer_environment(Some(ImporterEnvironment::new(vec![
                         PathBuf::from(path),
                     ]))),
                 own.1.dupe(),

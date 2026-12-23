@@ -8403,7 +8403,7 @@ fn test_report_reads_the_copy_of_a_module_checked_in_the_importer_environment() 
         .import_handle(&main, ModuleName::from_str("foo"), None)
         .finding()
         .unwrap();
-    assert!(foo.importer_site_package_path().is_some());
+    assert!(foo.importer_environment().is_some());
     let reporter = transaction.take_pysa_reporter().unwrap();
     let foo_id = reporter.module_ids.get_from_handle(&foo);
 

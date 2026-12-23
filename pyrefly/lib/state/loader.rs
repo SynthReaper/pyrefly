@@ -12,7 +12,7 @@ use std::sync::Once;
 
 use anyhow::anyhow;
 use dupe::Dupe;
-use pyrefly_build::handle::SitePackagePath;
+use pyrefly_build::handle::ImporterEnvironment;
 use pyrefly_build::module_resolver::DirEntryCache;
 use pyrefly_config::config::ConfigFile;
 use pyrefly_config::config::ConfigSource;
@@ -272,20 +272,21 @@ pub(crate) struct LoaderFindCache {
 }
 
 impl LoaderFindCache {
-    /// A loader that resolves imports with `config`, but in the Python environment with
-    /// site-package path `site_package_path` rather than `config`'s own, if one is given.
+    /// A loader that resolves imports with `config`, but in `environment` rather than `config`'s
+    /// own, if one is given.
     pub(crate) fn new_in_environment(
         config: &ArcId<ConfigFile>,
-        site_package_path: Option<SitePackagePath>,
+        environment: Option<ImporterEnvironment>,
         dir_cache: Arc<DirEntryCache>,
     ) -> Self {
-        let Some(site_package_path) = site_package_path else {
+        let Some(environment) = environment else {
             return Self::new(config.dupe(), dir_cache);
         };
         // Clear the paths queried from the interpreter as well, so that `site_package_path()`
-        // is exactly `site_package_path`.
+        // is exactly the environment's.
         let mut config = ConfigFile::clone(config);
-        config.python_environment.site_package_path = Some(site_package_path.paths().to_vec());
+        config.python_environment.site_package_path =
+            Some(environment.site_package_path().to_vec());
         config
             .python_environment
             .interpreter_site_package_path

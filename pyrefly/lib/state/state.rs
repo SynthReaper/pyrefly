@@ -35,7 +35,7 @@ use itertools::Either;
 use itertools::EitherOrBoth;
 use itertools::Itertools;
 use pyrefly_build::handle::Handle;
-use pyrefly_build::handle::SitePackagePath;
+use pyrefly_build::handle::ImporterEnvironment;
 use pyrefly_build::module_resolver::DirEntryCache;
 use pyrefly_config::config::ConfigFile;
 use pyrefly_config::environment::environment::PythonEnvironment;
@@ -1039,7 +1039,7 @@ struct StateData {
     modules: HashMap<Handle, ModuleData>,
     /// Keyed by config and by the Python environment that the loader resolves imports in, if it
     /// is not the config's own.
-    loaders: SmallMap<(ArcId<ConfigFile>, Option<SitePackagePath>), Arc<LoaderFindCache>>,
+    loaders: SmallMap<(ArcId<ConfigFile>, Option<ImporterEnvironment>), Arc<LoaderFindCache>>,
     /// The directory listings that every loader reads. Listings do not depend on the config, so
     /// loaders share them; they are replaced when files are created or removed.
     dir_cache: Arc<DirEntryCache>,
@@ -1144,7 +1144,8 @@ pub(crate) struct TransactionData<'a> {
     state: &'a State,
     stdlib: SmallMap<SysInfo, Arc<Stdlib>>,
     updated_modules: LockedMap<Handle, ArcId<ModuleDataMut>>,
-    updated_loaders: LockedMap<(ArcId<ConfigFile>, Option<SitePackagePath>), Arc<LoaderFindCache>>,
+    updated_loaders:
+        LockedMap<(ArcId<ConfigFile>, Option<ImporterEnvironment>), Arc<LoaderFindCache>>,
     /// See `StateData::dir_cache`.
     dir_cache: Arc<DirEntryCache>,
     memory_overlay: MemoryFilesOverlay,
@@ -1540,7 +1541,7 @@ impl<'a> Transaction<'a> {
     }
 
     /// The loaded handles, one per file. A file checked in several Python environments has a
-    /// handle for each, which differ only in the importer's site-package path. Keep the handle of
+    /// handle for each, which differ only in the importer's environment. Keep the handle of
     /// the file's own environment if it was checked there, or one importer's copy otherwise.
     pub(crate) fn loaded_handles_one_per_file(&self) -> Vec<Handle> {
         let file = |handle: &Handle| {
@@ -1555,8 +1556,8 @@ impl<'a> Transaction<'a> {
             .filter(|handle| self.get_load(handle).is_some())
             // Put each file's handles together, with the handle of its own environment first.
             .sorted_by(|a, b| {
-                (file(a), a.importer_site_package_path().is_some())
-                    .cmp(&(file(b), b.importer_site_package_path().is_some()))
+                (file(a), a.importer_environment().is_some())
+                    .cmp(&(file(b), b.importer_environment().is_some()))
             })
             .dedup_by(|a, b| file(a) == file(b))
             .collect()
@@ -1711,7 +1712,7 @@ impl<'a> Transaction<'a> {
                                 &self
                                     .get_config(copy)
                                     .unwrap_or_else(|| self.data.state.get_config(copy)),
-                                copy.importer_site_package_path(),
+                                copy.importer_environment(),
                             )
                             .find_import(copy.module(), Some(copy.path()), None)
                             .finding()
@@ -1941,7 +1942,7 @@ impl<'a> Transaction<'a> {
         find: impl FnOnce(&LoaderFindCache) -> FindingOrError<ModulePath>,
     ) -> FindingOrError<Handle> {
         let config = self.get_module(handle).config.read().dupe();
-        let loader = self.get_cached_loader(&config, handle.importer_site_package_path());
+        let loader = self.get_cached_loader(&config, handle.importer_environment());
         let path = match path {
             Some(path) => FindingOrError::new_finding(path.dupe()),
             None => find(&loader),
@@ -2072,8 +2073,7 @@ impl<'a> Transaction<'a> {
         // Validate the find flag.
         if dirty.find() {
             let config = module_data.config.read().dupe();
-            let loader =
-                self.get_cached_loader(&config, module_data.handle.importer_site_package_path());
+            let loader = self.get_cached_loader(&config, module_data.handle.importer_environment());
             let mut is_dirty = false;
 
             // Only check imports (not all deps), since only import-statement deps
@@ -2784,16 +2784,16 @@ impl<'a> Transaction<'a> {
     fn get_cached_loader(
         &self,
         config: &ArcId<ConfigFile>,
-        site_package_path: Option<SitePackagePath>,
+        environment: Option<ImporterEnvironment>,
     ) -> Arc<LoaderFindCache> {
-        let key = (config.dupe(), site_package_path);
+        let key = (config.dupe(), environment);
         self.data
             .updated_loaders
             .ensure(&key, || match self.readable.loaders.get(&key) {
                 Some(v) => v.dupe(),
                 None => Arc::new(LoaderFindCache::new_in_environment(
                     config,
-                    site_package_path,
+                    environment,
                     self.data.dir_cache.dupe(),
                 )),
             })
@@ -2807,7 +2807,7 @@ impl<'a> Transaction<'a> {
         handle: &Handle,
         timing: Option<&TransactionTimingCounters>,
     ) -> bool {
-        self.get_cached_loader(config, handle.importer_site_package_path())
+        self.get_cached_loader(config, handle.importer_environment())
             .find_import_for_tensor_shapes(Some(handle.path()), timing)
             .finding()
             // This is Pyrefly resolvability, not runtime importability: a
@@ -4044,10 +4044,9 @@ impl<'a> TransactionHandle<'a> {
         }
         let fi_start = Timer::start();
         let config = self.module_data.config.read().dupe();
-        let loader = self.transaction.get_cached_loader(
-            &config,
-            self.module_data.handle.importer_site_package_path(),
-        );
+        let loader = self
+            .transaction
+            .get_cached_loader(&config, self.module_data.handle.importer_environment());
         let finding = loader
             .find_import(
                 module,
@@ -4569,10 +4568,7 @@ impl<'a> LookupAnswer for TransactionHandle<'a> {
             return Vec::new();
         }
         self.transaction
-            .get_cached_loader(
-                &config,
-                self.module_data.handle.importer_site_package_path(),
-            )
+            .get_cached_loader(&config, self.module_data.handle.importer_environment())
             .check_django_model_modules(
                 self.transaction.config_finder(),
                 self.module_data.handle.path(),
@@ -4975,9 +4971,9 @@ impl State {
         let handle = Handle::from_key(module, importer.sys_info().dupe());
         // The importer's site-package path: the one on its handle if it is itself checked in an
         // importer's environment, or its config's otherwise.
-        let importer_env = importer.importer_site_package_path();
+        let importer_env = importer.importer_environment();
         let importer_site_package_path = || match &importer_env {
-            Some(site_package_path) => Either::Left(site_package_path.paths().iter()),
+            Some(environment) => Either::Left(environment.site_package_path().iter()),
             None => Either::Right(importer_config.site_package_path()),
         };
         // A bundled stub has no location in the importer's environment, and its own config can have
@@ -4995,10 +4991,10 @@ impl State {
                 .site_package_path()
                 .eq(importer_site_package_path())
         {
-            let site_package_path = importer_env.unwrap_or_else(|| {
-                SitePackagePath::new(importer_config.site_package_path().cloned().collect())
+            let environment = importer_env.unwrap_or_else(|| {
+                ImporterEnvironment::new(importer_config.site_package_path().cloned().collect())
             });
-            handle.with_importer_site_package_path(Some(site_package_path))
+            handle.with_importer_environment(Some(environment))
         } else {
             handle
         }

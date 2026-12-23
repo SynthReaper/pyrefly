@@ -3260,12 +3260,12 @@ fn test_environment_outside_any_config() {
     assert!(errors.is_empty(), "expected no errors, got {errors:?}");
 
     let app_dep = import_handle(&transaction, &main, "dep");
-    assert!(app_dep.importer_site_package_path().is_some());
+    assert!(app_dep.importer_environment().is_some());
     assert_eq!(
         import_handle(&transaction, &app_dep, "dep2"),
         import_handle(&transaction, &main, "dep2")
     );
-    assert_eq!(dep.importer_site_package_path(), None);
+    assert_eq!(dep.importer_environment(), None);
     assert_eq!(app_dep.path(), dep.path());
 }
 
@@ -3350,10 +3350,7 @@ fn test_library_all_errors_reported_once() {
             .filter(|handle| handle.path().as_path() == lib_path)
             .collect::<Vec<_>>();
         assert_eq!(lib_handles.len(), 1, "{lib_handles:?}");
-        assert_eq!(
-            lib_handles[0].importer_site_package_path().is_none(),
-            own_handle
-        );
+        assert_eq!(lib_handles[0].importer_environment().is_none(), own_handle);
         let errors = transaction
             .get_all_errors()
             .collect_display_errors()
