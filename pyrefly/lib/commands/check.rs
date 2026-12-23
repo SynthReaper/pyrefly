@@ -103,6 +103,7 @@ use crate::error::error::print_error_counts;
 use crate::error::legacy::BaselineErrors;
 use crate::error::legacy::LegacyError;
 use crate::error::legacy::LegacyErrors;
+use crate::error::legacy::SuppressedCount;
 use crate::error::legacy::severity_to_str;
 use crate::error::summarize::print_error_summary;
 use crate::error::suppress;
@@ -131,6 +132,8 @@ pub struct CheckResult {
     pub legacy_errors: Vec<LegacyError>,
     /// Number of CLI-visible diagnostics, including those beyond `legacy_errors`.
     pub error_count: usize,
+    /// Errors that ignore comments suppress. `None` when the check did not report them.
+    pub suppressed_counts: Option<Vec<SuppressedCount>>,
     /// Number of files (modules) that were checked.
     pub checked_file_count: usize,
 }
@@ -142,6 +145,7 @@ impl CheckResult {
 
     fn new(
         errors: &[CollectedDiagnostic<'_>],
+        suppressed: &[CollectedDiagnostic<'_>],
         relative_to: &Path,
         checked_file_count: usize,
     ) -> Self {
@@ -149,6 +153,7 @@ impl CheckResult {
         Self {
             legacy_errors: LegacyErrors::from_errors(relative_to, logged).errors,
             error_count: errors.len(),
+            suppressed_counts: Some(SuppressedCount::from_suppressed(relative_to, suppressed)),
             checked_file_count,
         }
     }
@@ -2054,7 +2059,7 @@ impl CheckArgs {
             config_finder,
             upsell,
             thread_count,
-            |errors, _, relative_to| CheckResult::new(errors, relative_to, 0),
+            |errors, suppressed, relative_to| CheckResult::new(errors, suppressed, relative_to, 0),
         )?;
         Ok((
             status,
@@ -2207,7 +2212,7 @@ impl CheckArgs {
             require_levels.specified,
             // Snippet checks are interactive ad-hoc inputs — never upsell.
             UpsellDecision::Skip,
-            |errors, _, relative_to| CheckResult::new(errors, relative_to, 1),
+            |errors, suppressed, relative_to| CheckResult::new(errors, suppressed, relative_to, 1),
         )?;
         Ok((status, check_result))
     }
@@ -2991,6 +2996,9 @@ mod tests {
     use pyrefly_python::module::Module;
     use pyrefly_python::module_name::ModuleName;
     use pyrefly_python::module_path::ModulePath;
+    use pyrefly_util::globs::FilteredGlobs;
+    use pyrefly_util::globs::Globs;
+    use pyrefly_util::globs::HiddenDirFilter;
     use ruff_text_size::TextRange;
     use ruff_text_size::TextSize;
     use serde_json::Value;
@@ -3105,6 +3113,55 @@ mod tests {
             Vec::new(),
             ErrorKind::BadAssignment,
         )
+    }
+
+    /// Check `source` with the extra `args`, and return the number of errors and the
+    /// suppressed counts of the result.
+    fn count_suppressed(root: &Path, source: &str, args: &[&str]) -> (usize, Value) {
+        let path = root.join("main.py");
+        fs::write(&path, source).unwrap();
+        let mut config = ConfigFile::default();
+        config.interpreters.skip_interpreter_query = true;
+        config.configure();
+
+        let mut argv = vec![
+            "check",
+            "--summary=none",
+            "--relative-to",
+            root.to_str().unwrap(),
+        ];
+        argv.extend(args);
+        let (_, check_result) = CheckArgs::parse_from(argv)
+            .run_once(
+                "test",
+                Box::new(FilteredGlobs::new(
+                    Globs::new(vec![path.display().to_string()]).unwrap(),
+                    Globs::default(),
+                    None,
+                    HiddenDirFilter::Disabled,
+                )),
+                ConfigFinder::new_constant(ArcId::new(config)),
+                UpsellDecision::Skip,
+                ThreadCount::Inline,
+            )
+            .unwrap();
+        (
+            check_result.error_count,
+            serde_json::to_value(check_result.suppressed_counts).unwrap(),
+        )
+    }
+
+    #[test]
+    fn check_result_counts_suppressed_errors() {
+        let temp = TempDir::new().unwrap();
+        let source = "x: int = ''  # pyrefly: ignore[bad-assignment]\ny: int = ''  # type: ignore\nz: int = ''\n";
+        assert_eq!(
+            count_suppressed(temp.path(), source, &[]),
+            (
+                1,
+                serde_json::json!([{"path": "main.py", "name": "bad-assignment", "count": 2}])
+            ),
+        );
     }
 
     #[test]
