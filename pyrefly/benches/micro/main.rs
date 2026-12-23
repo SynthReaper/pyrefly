@@ -9,16 +9,18 @@
 //! harness.
 //!
 //! Each case builds a synthetic Python snippet that stresses one part of the
-//! checker and times a single in-memory check of it, or of one step of it.
+//! checker and times a single in-memory check of it, or of one step of it, or an
+//! editor's request about it.
 //! `SHARED_STATE` pre-initializes the stdlib once, so only the snippet's check is
-//! measured, and each case asserts its expected error count before it is measured,
-//! so a scenario that stops exercising the intended path fails loudly instead of
-//! silently measuring nothing.
+//! measured, and each case asserts its expected error count, or its number of
+//! results, before it is measured, so a scenario that stops exercising the intended
+//! path fails loudly instead of silently measuring nothing.
 //!
 //! The cases are grouped into one module for each part of the checker they stress:
 //! `flow` for joins of branches, `with` statements and `try` statements; `loops`
 //! for loops and long chains of narrows and writes; `types` for type system
-//! features; and `binding` for binding, the use-def walk and name suggestions.
+//! features; `binding` for binding, the use-def walk and name suggestions; and
+//! `navigation` for the requests that an editor sends about a name, such as rename.
 //! CodSpeed CI runs each module in a job of its own, selected by the module's file
 //! name, so add a case to the module for the part of the checker it stresses, and
 //! split a module, with a job for the new module, when its job gets too slow.
@@ -33,6 +35,7 @@
 mod binding;
 mod flow;
 mod loops;
+mod navigation;
 mod types;
 
 use std::path::PathBuf;
@@ -203,5 +206,6 @@ criterion_main!(
     flow::benches,
     loops::benches,
     types::benches,
-    binding::benches
+    binding::benches,
+    navigation::benches
 );

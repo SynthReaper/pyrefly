@@ -85,6 +85,7 @@ use starlark_map::Hashed;
 use starlark_map::ordered_set::OrderedSet;
 use starlark_map::small_map::SmallMap;
 use starlark_map::small_set::SmallSet;
+use starlark_map::smallset;
 use thiserror::Error;
 use vec1::Vec1;
 use vec1::vec1;
@@ -6106,27 +6107,30 @@ impl<'a> Transaction<'a> {
                 || !binding_at(bindings, &name, *range)
                     .is_some_and(|idx| matches!(bindings.idx_to_key(idx), Key::Import(_)))
         };
-        let mut declarations = vec![range];
+        let mut declarations = smallset! { range };
+        // Every assignment to the name in a scope has the same group, so one of them is enough.
+        let mut assigned = SmallSet::new();
         let mut next = 0;
-        while let Some(&declaration) = declarations.get(next) {
+        while let Some(&declaration) = declarations.get_index(next) {
             next += 1;
-            let members = links
-                .get(&declaration)
-                .copied()
-                .into_iter()
-                .chain(
-                    links
-                        .iter()
-                        .filter(|(_, definition)| **definition == declaration)
-                        .map(|(occurrence, _)| *occurrence),
-                )
-                .filter(is_declaration)
-                .chain(assignments(declaration).map_or_else(Vec::new, |(_, ranges)| ranges))
-                .collect::<Vec<_>>();
-            for member in members {
-                if !declarations.contains(&member) {
-                    declarations.push(member);
-                }
+            declarations.extend(
+                links
+                    .get(&declaration)
+                    .copied()
+                    .into_iter()
+                    .chain(
+                        links
+                            .iter()
+                            .filter(|(_, definition)| **definition == declaration)
+                            .map(|(occurrence, _)| *occurrence),
+                    )
+                    .filter(is_declaration),
+            );
+            if !assigned.contains(&declaration)
+                && let Some((_, ranges)) = assignments(declaration)
+            {
+                assigned.extend(ranges.iter().copied());
+                declarations.extend(ranges);
             }
         }
         // Each link goes to a definition that has no link of its own, so a group has at most one
@@ -6138,7 +6142,10 @@ impl<'a> Transaction<'a> {
             Some(&definition) => assignments(definition).map_or(definition, |(range, _)| range),
             None => assignments(range)?.0,
         };
-        declarations.sort_by_key(|declaration| declaration.start());
+        let declarations = declarations
+            .into_iter()
+            .sorted_by_key(|declaration| declaration.start())
+            .collect();
         Some((static_range, declarations))
     }
 
@@ -7997,6 +8004,107 @@ impl<'a> CancellableTransaction<'a> {
         all_implementations.dedup_by_key(|impl_| (impl_.module.path().dupe(), impl_.range.start()));
 
         Ok(all_implementations)
+    }
+}
+
+/// For benchmarks: the requests that an editor sends about the name at its cursor, with the options
+/// that the language server uses for them.
+#[doc(hidden)]
+pub struct NavigationBench<'a> {
+    transaction: Transaction<'a>,
+    handle: Handle,
+    cursor: TextSize,
+}
+
+impl<'a> NavigationBench<'a> {
+    /// The cursor is at the last `name` in the file of `handle`. `transaction` has checked the file
+    /// as an open one.
+    pub fn new(transaction: Transaction<'a>, handle: Handle, name: &str) -> Self {
+        let file = transaction
+            .get_module_info(&handle)
+            .expect("the file was checked");
+        let cursor = file.contents().rfind(name).expect("the file has `name`");
+        Self {
+            transaction,
+            handle,
+            cursor: TextSize::try_from(cursor).expect("a file is smaller than 4 GiB"),
+        }
+    }
+
+    /// Whether `textDocument/prepareRename` lets the user rename the name.
+    pub fn prepare_rename(&self) -> bool {
+        self.transaction
+            .prepare_rename(&self.handle, self.cursor)
+            .is_ok()
+    }
+
+    /// The number of edits of `textDocument/rename`, which also checks whether the name can be
+    /// renamed.
+    pub fn rename(&mut self) -> usize {
+        let Ok((_, import_behavior)) = self.transaction.prepare_rename(&self.handle, self.cursor)
+        else {
+            return 0;
+        };
+        self.global_references(
+            FindPreference {
+                import_behavior,
+                resolve_call_dunders: false,
+                ..Default::default()
+            },
+            ReferenceOptions {
+                alias_imports: true,
+                ..ReferenceOptions::textual_only(true)
+            },
+        )
+    }
+
+    /// The number of results of `textDocument/references`.
+    pub fn references(&mut self) -> usize {
+        self.global_references(
+            FindPreference {
+                import_behavior: ImportBehavior::StopAtRenamedImports,
+                ..Default::default()
+            },
+            ReferenceOptions {
+                include_interface_declaration: false,
+                overridden_members: OverriddenMembers::IncludeReferences,
+                ..ReferenceOptions::all(true)
+            },
+        )
+    }
+
+    fn global_references(
+        &mut self,
+        preference: FindPreference,
+        options: ReferenceOptions,
+    ) -> usize {
+        let Ok(definitions) =
+            self.transaction
+                .find_definition(&self.handle, self.cursor, preference)
+        else {
+            return 0;
+        };
+        let definition = definitions.into_vec().swap_remove(0);
+        self.transaction
+            .find_global_references_from_definition(
+                *self.handle.sys_info(),
+                definition.metadata,
+                TextRangeWithModule::new(definition.module, definition.definition_range),
+                options,
+            )
+            .map_or(0, |files| {
+                files.iter().map(|(_, ranges)| ranges.len()).sum()
+            })
+    }
+
+    /// The number of results of `textDocument/documentHighlight`, which looks up each one to tell
+    /// reads from writes.
+    pub fn highlights(&self) -> usize {
+        self.transaction
+            .find_local_occurrences(&self.handle, self.cursor)
+            .iter()
+            .filter_map(|range| self.transaction.identifier_at(&self.handle, range.start()))
+            .count()
     }
 }
 

@@ -41,6 +41,27 @@ input should take about twice as long. Scanning all live facts at every merge
 pushes that ratio toward four. The `delete` cases do take about four times as
 long, since each clause removes every fact about the local.
 
+## Navigation microbenchmarks
+
+The `navigation` group in `micro` measures the requests that an editor sends
+about the name at its cursor: `prepareRename`, rename, find-references and
+highlights. To run it locally:
+
+```sh
+cargo bench -p pyrefly --bench micro -- 'navigation/'
+```
+
+The file is open and checked before the measurement. Each request searches only
+this file; `pytorch/rename.rs` measures renames across a project.
+
+- `reassigned_import`: an import binds the name, and many assignments bind it
+  again.
+- `overload_chain`: the name of a function with many `@overload` signatures.
+- `global_statements`: many functions assign the name through `global`.
+- `ordinary_file`: a function with a few calls, in a file of ordinary size.
+
+Requests that do the same work in a case are measured once.
+
 # PyTorch benchmarks
 
 Real-world benchmarks over a large, pinned PyTorch checkout (15k+ Python files)

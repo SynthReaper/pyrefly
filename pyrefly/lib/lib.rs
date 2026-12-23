@@ -129,6 +129,7 @@ pub mod library {
                 pub use crate::query::type_table::TypeTableResponseData;
                 pub use crate::state::errors::check_testcase;
                 pub use crate::state::load::FileContents;
+                pub use crate::state::lsp::NavigationBench;
                 pub use crate::state::require::Require;
                 pub use crate::state::require::RequireLevels;
                 pub use crate::state::semantic_tokens::SemanticTokensLegends;
