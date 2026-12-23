@@ -27,7 +27,6 @@ static IMPORTER_ENVIRONMENT_INTERNER: Interner<ImporterPaths> = Interner::new();
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct ImporterPaths {
-    search_path: Option<Vec<PathBuf>>,
     site_package_path: Vec<PathBuf>,
 }
 
@@ -38,16 +37,8 @@ struct ImporterPaths {
 pub struct ImporterEnvironment(Intern<ImporterPaths>);
 
 impl ImporterEnvironment {
-    /// `search_path` is `None` for a module that keeps the search path of its own config.
-    pub fn new(search_path: Option<Vec<PathBuf>>, site_package_path: Vec<PathBuf>) -> Self {
-        Self(IMPORTER_ENVIRONMENT_INTERNER.intern(ImporterPaths {
-            search_path,
-            site_package_path,
-        }))
-    }
-
-    pub fn search_path(&self) -> Option<&[PathBuf]> {
-        self.0.search_path.as_deref()
+    pub fn new(site_package_path: Vec<PathBuf>) -> Self {
+        Self(IMPORTER_ENVIRONMENT_INTERNER.intern(ImporterPaths { site_package_path }))
     }
 
     pub fn site_package_path(&self) -> &[PathBuf] {

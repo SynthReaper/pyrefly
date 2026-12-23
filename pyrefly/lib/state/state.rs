@@ -4960,9 +4960,8 @@ impl State {
     /// `Transaction::imported_handle`, for a caller that has already read the importer's config.
     ///
     /// A module under the importer's site-package path, or a bundled third-party stub, keeps its
-    /// own config but resolves its imports with the importer's site-package path. A bundled stub
-    /// also uses the importer's explicit search path. If its own config already has these paths, it
-    /// gets a plain handle, so that it is checked only once.
+    /// own config but resolves its imports with the importer's site-package path. If the two paths
+    /// are already equal, it gets a plain handle, so that it is checked only once.
     fn imported_handle_with_config(
         &self,
         importer: &Handle,
@@ -4970,44 +4969,35 @@ impl State {
         module: ModuleKey,
     ) -> Handle {
         let handle = Handle::from_key(module, importer.sys_info().dupe());
-        // The importer's paths: the ones on its handle if it is itself checked in an importer's
-        // environment, or its config's otherwise.
+        // The importer's site-package path: the one on its handle if it is itself checked in an
+        // importer's environment, or its config's otherwise.
         let importer_env = importer.importer_environment();
-        let site_package_path = || match &importer_env {
+        let importer_site_package_path = || match &importer_env {
             Some(environment) => Either::Left(environment.site_package_path().iter()),
             None => Either::Right(importer_config.site_package_path()),
         };
-        let search_path = || match importer_env.as_ref().and_then(|env| env.search_path()) {
-            Some(search_path) => Either::Left(search_path.iter()),
-            None => Either::Right(importer_config.explicit_search_path()),
-        };
         // A bundled stub has no location in the importer's environment, and its own config can have
-        // no paths, so it could not import the importer's packages without this.
+        // an empty site-package path, so it could not import installed packages without this.
         let is_bundled_third_party_stub = matches!(
             handle.path().details(),
             ModulePathDetails::BundledTypeshedThirdParty(_)
                 | ModulePathDetails::BundledThirdParty(_)
         );
-        if !is_bundled_third_party_stub
-            && !site_package_path().any(|dir| handle.path().as_path().starts_with(dir))
+        let in_importer_site_packages =
+            importer_site_package_path().any(|dir| handle.path().as_path().starts_with(dir));
+        if (is_bundled_third_party_stub || in_importer_site_packages)
+            && !self
+                .get_config(&handle)
+                .site_package_path()
+                .eq(importer_site_package_path())
         {
-            return handle;
-        }
-        let config = self.get_config(&handle);
-        if config.site_package_path().eq(site_package_path())
-            && (!is_bundled_third_party_stub || config.explicit_search_path().eq(search_path()))
-        {
-            return handle;
-        }
-        let environment = importer_env
-            .filter(|env| env.search_path().is_some() == is_bundled_third_party_stub)
-            .unwrap_or_else(|| {
-                ImporterEnvironment::new(
-                    is_bundled_third_party_stub.then(|| search_path().cloned().collect()),
-                    site_package_path().cloned().collect(),
-                )
+            let environment = importer_env.unwrap_or_else(|| {
+                ImporterEnvironment::new(importer_config.site_package_path().cloned().collect())
             });
-        handle.with_importer_environment(Some(environment))
+            handle.with_importer_environment(Some(environment))
+        } else {
+            handle
+        }
     }
 
     pub(crate) fn new_transaction<'a>(

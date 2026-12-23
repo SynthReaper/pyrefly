@@ -5986,10 +5986,9 @@ mod scc_tests {
             CalcId(
                 own.0
                     .dupe()
-                    .with_importer_environment(Some(ImporterEnvironment::new(
-                        None,
-                        vec![PathBuf::from(path)],
-                    ))),
+                    .with_importer_environment(Some(ImporterEnvironment::new(vec![
+                        PathBuf::from(path),
+                    ]))),
                 own.1.dupe(),
             )
         });
