@@ -1338,7 +1338,7 @@ impl ConfigFile {
 
     /// Explicit search paths from CLI args and config file, excluding the
     /// heuristic import_root.
-    fn explicit_search_path(&self) -> impl Iterator<Item = &PathBuf> + Clone {
+    pub fn explicit_search_path(&self) -> impl Iterator<Item = &PathBuf> + Clone {
         self.search_path_from_args
             .iter()
             .chain(self.search_path_from_file.iter())

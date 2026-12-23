@@ -3451,8 +3451,7 @@ fn test_bundled_third_party_stub_uses_importer_environment() {
 }
 
 /// Two apps share a Python environment, and each has its own `numpy` in its `search-path`. A
-/// bundled third-party stub that they import resolves `numpy` in the environment only.
-/// TODO(https://github.com/pyrefly-org/pyrefly/issues/5865): it should find each app's `numpy`.
+/// bundled third-party stub that they import resolves `numpy` to the importing app's copy.
 #[test]
 fn test_bundled_third_party_stub_uses_importer_search_path() {
     let temp_dir = TempDir::new().unwrap();
@@ -3504,11 +3503,11 @@ fn test_bundled_third_party_stub_uses_importer_search_path() {
     transaction.run(&mains, Require::Everything, None);
     for main in &mains {
         let stub = import_handle(&transaction, main, "sklearn.dummy");
-        assert_ne!(
+        assert_eq!(
             import_handle(&transaction, &stub, "numpy"),
             import_handle(&transaction, main, "numpy")
         );
         let errors = transaction.get_errors([main]).collect_display_errors();
-        assert!(!errors.is_empty());
+        assert!(errors.is_empty(), "expected no errors, got {errors:?}");
     }
 }

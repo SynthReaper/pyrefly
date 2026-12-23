@@ -292,6 +292,10 @@ impl LoaderFindCache {
             .interpreter_site_package_path
             .clear();
         config.python_environment.interpreter_editable_path.clear();
+        if let Some(search_path) = environment.search_path() {
+            config.search_path_from_args.clear();
+            config.search_path_from_file = search_path.to_vec();
+        }
         Self::new(ArcId::new(config), dir_cache)
     }
 
