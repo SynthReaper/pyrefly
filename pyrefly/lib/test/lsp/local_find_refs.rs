@@ -14,9 +14,11 @@ use pyrefly_build::handle::Handle;
 use pyrefly_python::module::TextRangeWithModule;
 use ruff_text_size::TextRange;
 use ruff_text_size::TextSize;
+use starlark_map::small_map::SmallMap;
 use tempfile::TempDir;
 
 use crate::state::lsp::FindPreference;
+use crate::state::lsp::ImportBehavior;
 use crate::state::lsp::OverriddenMembers;
 use crate::state::lsp::ReferenceOptions;
 use crate::state::require::Require;
@@ -2306,5 +2308,181 @@ def f(exact: Shaped[int, "Alias"], escaped: Shaped[int, "\x41lias"]) -> None: ..
             exact.start() + TextSize::from(1),
             exact.end() - TextSize::from(1)
         )]
+    );
+}
+
+/// The lines with the references that `textDocument/references` finds from each whole-word
+/// occurrence of `name` in `files`, with each reference in brackets. Occurrences that find the same
+/// references are listed together. The references must not depend on which other files are open.
+fn references_from_each_occurrence(files: &[(&'static str, &str)], name: &str) -> String {
+    let is_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let [indexed, open] = [Require::Indexing, Require::Everything].map(|require| {
+        let mut env = TestEnv::new()
+            .with_default_require_level(require)
+            .with_run_require(require);
+        for (file, code) in files {
+            env.add(file, code);
+        }
+        let (state, handle) = env.to_state();
+        let mut groups: SmallMap<String, Vec<String>> = SmallMap::new();
+        for (file, code) in files {
+            let handle = handle(file);
+            let mut transaction = state.transaction();
+            transaction.run(slice::from_ref(&handle), Require::Everything, None);
+            for (position, _) in code.match_indices(name) {
+                if is_word(code[..position].chars().next_back())
+                    || is_word(code[position + name.len()..].chars().next())
+                {
+                    continue;
+                }
+                let position = TextSize::try_from(position).unwrap();
+                let definition = transaction
+                    .find_definition(
+                        &handle,
+                        position,
+                        FindPreference {
+                            import_behavior: ImportBehavior::StopAtRenamedImports,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap()
+                    .first()
+                    .clone();
+                let references = transaction
+                    .find_global_references_from_definition(
+                        *handle.sys_info(),
+                        definition.metadata,
+                        TextRangeWithModule::new(definition.module, definition.definition_range),
+                        ReferenceOptions::all(true),
+                    )
+                    .unwrap()
+                    .into_iter()
+                    .flat_map(|(module, ranges)| {
+                        let mut code = module.contents().as_str().to_owned();
+                        for range in ranges.into_iter().rev() {
+                            code.insert(range.end().to_usize(), ']');
+                            code.insert(range.start().to_usize(), '[');
+                        }
+                        code.lines()
+                            .zip(module.contents().lines())
+                            .enumerate()
+                            .filter(|(_, (marked, original))| marked != original)
+                            .map(|(i, (marked, _))| {
+                                format!("  {}:{}: {marked}\n", module.name(), i + 1)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                let start = transaction
+                    .get_module_info(&handle)
+                    .unwrap()
+                    .to_lsp_position(position);
+                groups.entry(references).or_default().push(format!(
+                    "{file}:{}:{}",
+                    start.line + 1,
+                    start.character + 1
+                ));
+            }
+        }
+        groups
+            .into_iter()
+            .map(|(references, occurrences)| format!("{}\n{references}", occurrences.join(", ")))
+            .join("\n")
+    });
+    assert_eq!(
+        indexed, open,
+        "the references depend on which files are open"
+    );
+    indexed
+}
+
+// A name is found through every import of it: under another name, spelled with letters that Python
+// normalizes, by a star import, as an attribute, and through a module that imports it. A module that
+// imports it under another name defines that name, whose references are its own.
+#[test]
+fn references_through_imports_in_other_modules() {
+    let files = [
+        ("lib", "def foo(): ...\n"),
+        ("direct", "from lib import foo\nfoo()\n"),
+        ("renamed", "from lib import foo as f\nf()\n"),
+        ("full_width", "from lib import ｆｏｏ as g\ng()\n"),
+        ("star", "from lib import *\nfoo()\n"),
+        ("attribute", "import lib\nlib.foo()\n"),
+        ("through", "from direct import foo\nfoo()\n"),
+        ("through_star", "from star import foo\nfoo()\n"),
+        ("defines_bar", "from lib import foo as bar\n"),
+        ("through_bar", "from defines_bar import bar\nbar()\n"),
+    ];
+    assert_eq!(
+        references_from_each_occurrence(&files, "foo"),
+        r#"
+lib:1:5, direct:1:17, direct:2:1, renamed:1:17, star:2:1, attribute:2:5, through:1:20, through:2:1, through_star:1:18, through_star:2:1, defines_bar:1:17
+  attribute:2: lib.[foo]()
+  defines_bar:1: from lib import [foo] as bar
+  direct:1: from lib import [foo]
+  direct:2: [foo]()
+  full_width:1: from lib import [ｆｏｏ] as g
+  lib:1: def [foo](): ...
+  renamed:1: from lib import [foo] as f
+  star:2: [foo]()
+  through:1: from direct import [foo]
+  through:2: [foo]()
+  through_star:1: from star import [foo]
+  through_star:2: [foo]()
+"#
+        .trim_start(),
+    );
+    assert_eq!(
+        references_from_each_occurrence(&files, "bar"),
+        r#"
+defines_bar:1:24, through_bar:1:25, through_bar:2:1
+  defines_bar:1: from lib import foo as [bar]
+  through_bar:1: from defines_bar import [bar]
+  through_bar:2: [bar]()
+"#
+        .trim_start(),
+    );
+}
+
+// Bug: the imports of a definition that is itself spelled with letters that Python normalizes are not
+// found, because they have the normalized name.
+#[test]
+fn references_to_definition_spelled_with_normalized_letters() {
+    assert_eq!(
+        references_from_each_occurrence(
+            &[
+                ("lib", "def ｆｏｏ(): ...\nfoo()\n"),
+                ("main", "from lib import foo\nfoo()\n"),
+            ],
+            "foo",
+        ),
+        r#"
+lib:2:1, main:1:17, main:2:1
+  lib:1: def [ｆｏｏ](): ...
+  lib:2: [foo]()
+"#
+        .trim_start(),
+    );
+}
+
+// A module's `__getattr__` defines each name that the module does not, so the imports of such names
+// are references to it.
+#[test]
+fn references_to_module_getattr() {
+    assert_eq!(
+        references_from_each_occurrence(
+            &[
+                ("lib", "foo = 1\ndef __getattr__(name: str) -> int: ...\n",),
+                ("main", "from lib import foo, bar\nprint(foo, bar)\n"),
+            ],
+            "__getattr__",
+        ),
+        r#"
+lib:2:5
+  lib:2: def [__getattr__](name: str) -> int: ...
+  main:1: from lib import foo, [bar]
+  main:2: print(foo, [bar])
+"#
+        .trim_start(),
     );
 }

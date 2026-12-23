@@ -5783,9 +5783,18 @@ impl<'a> Transaction<'a> {
         let matches_definition = definition_matcher(module, definition_range);
         let mut references = Vec::new();
 
+        // An imported name resolves to a definition with that name, since an import under another name
+        // is a definition of its own here. The exceptions are a module, which has no name in its own
+        // file, and a module's `__getattr__`, which defines each name that the module does not. Most
+        // of a file's imports have other names, and comparing names is much faster than resolving
+        // imports.
+        let is_module = matches!(definition_metadata, DefinitionMetadata::Module);
+        let may_refer = |imported_name: &Name| {
+            is_module || imported_name == definition_name || *definition_name == dunder::GETATTR
+        };
         // An import resolves to a module or to a name that its module exports, so resolving
         // this file's imports cannot find a class member, for example.
-        if matches!(definition_metadata, DefinitionMetadata::Module)
+        if is_module
             || self
                 .get_exports(&handle.for_module(module.name(), module.path().dupe()))
                 .contains_key(definition_name)
@@ -5794,6 +5803,7 @@ impl<'a> Transaction<'a> {
                 .externally_defined_variable_references
                 .iter()
                 .chain(&index.renamed_imports)
+                .filter(|((_, imported_name), _)| may_refer(imported_name))
             {
                 if let Some((imported_handle, resolved_name, export)) = self
                     .resolve_named_import_until(
