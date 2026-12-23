@@ -3449,3 +3449,66 @@ fn test_bundled_third_party_stub_uses_importer_environment() {
         .collect_display_errors();
     assert!(errors.is_empty(), "expected no errors, got {errors:?}");
 }
+
+/// Two apps share a Python environment, and each has its own `numpy` in its `search-path`. A
+/// bundled third-party stub that they import resolves `numpy` in the environment only.
+/// TODO(https://github.com/pyrefly-org/pyrefly/issues/5865): it should find each app's `numpy`.
+#[test]
+fn test_bundled_third_party_stub_uses_importer_search_path() {
+    let temp_dir = TempDir::new().unwrap();
+    let root = temp_dir.path();
+    let write_numpy = |dir: &str, field: &str| {
+        let numpy = root.join(dir).join("numpy");
+        fs::create_dir_all(&numpy).unwrap();
+        fs::write(numpy.join("py.typed"), "").unwrap();
+        fs::write(
+            numpy.join("__init__.pyi"),
+            format!("class ndarray:\n    {field}: int\n"),
+        )
+        .unwrap();
+        fs::write(numpy.join("random.pyi"), "class RandomState: ...\n").unwrap();
+    };
+    write_numpy("env", "installed");
+    fs::create_dir_all(root.join("env/sklearn")).unwrap();
+    fs::write(root.join("env/sklearn/__init__.py"), "").unwrap();
+    fs::write(root.join("env/sklearn/dummy.py"), "").unwrap();
+    for (app, field) in [("app_a", "tag_a"), ("app_b", "tag_b")] {
+        write_numpy(&format!("{app}/stubs"), field);
+        fs::write(
+            root.join(app).join(ConfigFile::PYREFLY_FILE_NAME),
+            "search-path = ['stubs']\nsite-packages-path = ['../env']\nskip-interpreter-query = true\n[errors]\nuntyped-import = false\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(app).join("main.py"),
+            format!(
+                "from typing import assert_type\n\
+                 from numpy import ndarray\n\
+                 from sklearn.dummy import DummyClassifier\n\
+                 arr = DummyClassifier().predict(None)\n\
+                 assert_type(arr, ndarray)\n\
+                 assert_type(arr.{field}, int)\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    let state = State::new(default_config_finder(None), TEST_THREAD_COUNT);
+    let mains = ["app_a", "app_b"].map(|app| {
+        handle_from_module_path(
+            &state,
+            ModulePath::filesystem(root.join(app).join("main.py")),
+        )
+    });
+    let mut transaction = state.new_transaction(Require::Exports, None);
+    transaction.run(&mains, Require::Everything, None);
+    for main in &mains {
+        let stub = import_handle(&transaction, main, "sklearn.dummy");
+        assert_ne!(
+            import_handle(&transaction, &stub, "numpy"),
+            import_handle(&transaction, main, "numpy")
+        );
+        let errors = transaction.get_errors([main]).collect_display_errors();
+        assert!(!errors.is_empty());
+    }
+}
