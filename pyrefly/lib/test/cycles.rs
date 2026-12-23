@@ -950,6 +950,84 @@ w: E.W
     );
 }
 
+// The error for a cycle that does not converge prints the type of `f`, which reads the bound of `T`.
+// That bound is a member of the same cycle, which is not published yet and must not be solved again.
+testcase!(
+    test_nonconvergence_error_reads_member,
+    r#"
+from typing import Annotated
+
+class Foo: ...
+class Bar: ...
+
+def f[T: Bound](x: T, n):  # E: Fixpoint iteration did not converge
+    if n:
+        return lambda: f(x, n)
+    if isinstance(x, Foo):
+        return x
+
+Bound = Annotated[Foo | Bar, f(Foo(), 2)]
+"#,
+);
+
+// Only the error reads the bound of `T`, so the bound is not a member of the cycle of `f` when the
+// error is printed. It reads `f`, though.
+testcase!(
+    test_nonconvergence_error_reads_dependent_of_member,
+    r#"
+from typing import Annotated
+
+class Foo: ...
+class Bar: ...
+
+def f[T: Bound](x: T, n):  # E: Fixpoint iteration did not converge
+    if n:
+        return lambda: f
+    return x
+
+Bound = Annotated[Foo | Bar, f(Foo(), 2)]
+"#,
+);
+
+fn env_nonconvergent_import_cycle() -> TestEnv {
+    let mut env = TestEnv::new();
+    env.add(
+        "foo",
+        r#"
+from bar import Bound, Foo  # E: Fixpoint iteration did not converge
+
+def f[T: Bound](x: T, n):  # E: Fixpoint iteration did not converge
+    if n:
+        return lambda: f(x, n)
+    if isinstance(x, Foo):
+        return x
+"#,
+    );
+    env.add(
+        "bar",
+        r#"
+from typing import Annotated
+from foo import f
+
+class Foo: ...
+class Bar: ...
+
+Bound = Annotated[Foo | Bar, f(Foo(), 2)]
+"#,
+    );
+    env
+}
+
+// Like `test_nonconvergence_error_reads_member`, but the bound is in another module than `f`.
+testcase!(
+    test_nonconvergence_error_reads_member_cross_module,
+    env_nonconvergent_import_cycle(),
+    r#"
+from bar import Bound
+from foo import f
+"#,
+);
+
 // Verify that two disjoint inferred-return SCCs solve independently. Each
 // pair has its own concrete base case and no dependencies on the other pair.
 testcase!(
