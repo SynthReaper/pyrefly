@@ -142,7 +142,7 @@ impl LegacyError {
     }
 }
 
-/// How many errors of one kind ignore comments suppress in one file.
+/// How many errors of one kind ignore comments or a baseline suppress in one file.
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub struct SuppressedCount {
     path: String,

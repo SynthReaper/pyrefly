@@ -132,7 +132,8 @@ pub struct CheckResult {
     pub legacy_errors: Vec<LegacyError>,
     /// Number of CLI-visible diagnostics, including those beyond `legacy_errors`.
     pub error_count: usize,
-    /// Errors that ignore comments suppress. `None` when the check did not report them.
+    /// Errors that ignore comments or a baseline suppress. `None` when the check did not
+    /// report them.
     pub suppressed_counts: Option<Vec<SuppressedCount>>,
     /// Number of files (modules) that were checked.
     pub checked_file_count: usize,
@@ -2072,7 +2073,7 @@ impl CheckArgs {
 
     /// Run a one-shot type check. Returns the exit status, the number of files checked,
     /// and what `inspect` makes of the displayed diagnostics and of those that ignore
-    /// comments suppress, given the path they are displayed relative to.
+    /// comments or a baseline suppress, given the path they are displayed relative to.
     pub(crate) fn run_once_with<R>(
         self,
         version: &str,
@@ -2402,8 +2403,8 @@ impl CheckArgs {
     }
 
     /// Report the diagnostics of a run, and return what `inspect` makes of the diagnostics
-    /// it displays and of those that ignore comments suppress, given the path they are
-    /// displayed relative to.
+    /// it displays and of those that ignore comments or a baseline suppress, given the path
+    /// they are displayed relative to.
     fn finish_cli_run<R>(
         &self,
         run: PreparedCliRun,
@@ -2525,6 +2526,7 @@ impl CheckArgs {
         // stale rather than merely out of scope.
         let stale_rows = (self.output.prune_baseline || self.output.error_stale_baseline)
             .then_some(StaleRowScope::CheckedOrMissing);
+        let mut suppressed = collected.suppressed.clone();
         let mut ordinary_errors = Vec::new();
         let mut baseline_errors = Vec::new();
         let mut unused_baseline_entries = 0;
@@ -2545,6 +2547,10 @@ impl CheckArgs {
                 .baseline_error_level
                 .or(group.error_level)
                 .unwrap_or(Severity::Ignore);
+            // At level `error`, a matched error is still shown as an error.
+            if error_level < Severity::Error {
+                suppressed.extend(matched.iter().copied());
+            }
             if error_level != Severity::Ignore {
                 baseline_errors.extend(matched.iter().filter(|e| shown_kind(e)).map(|e| {
                     e.with_severity(e.severity().min(error_level))
@@ -2588,7 +2594,7 @@ impl CheckArgs {
             } else {
                 CommandExitStatus::Success
             };
-            return Ok((status, inspect(&[], &collected.suppressed, &relative_to)));
+            return Ok((status, inspect(&[], &suppressed, &relative_to)));
         }
 
         // Filter by the shown severity. Directives are not subject to this
@@ -2964,7 +2970,7 @@ impl CheckArgs {
         } else {
             CommandExitStatus::Success
         };
-        let inspected = inspect(&output_errors, &collected.suppressed, &relative_to);
+        let inspected = inspect(&output_errors, &suppressed, &relative_to);
         drop(phase);
         transaction.set_module_timings(None);
         if let Some(module_timings) = &module_timings {
@@ -3161,6 +3167,38 @@ mod tests {
                 1,
                 serde_json::json!([{"path": "main.py", "name": "bad-assignment", "count": 2}])
             ),
+        );
+    }
+
+    #[test]
+    fn check_result_counts_baselined_errors() {
+        let temp = TempDir::new().unwrap();
+        let baseline = temp.path().join("baseline.json");
+        let baseline = baseline.to_str().unwrap();
+        let source = "x: int = ''  # type: ignore\ny: int = ''\n";
+        let counts = |count: usize| serde_json::json!([{"path": "main.py", "name": "bad-assignment", "count": count}]);
+
+        assert_eq!(
+            count_suppressed(
+                temp.path(),
+                source,
+                &["--baseline", baseline, "--update-baseline"]
+            ),
+            (1, counts(1)),
+            "The run that adds an error to the baseline still reports it",
+        );
+        assert_eq!(
+            count_suppressed(temp.path(), source, &["--baseline", baseline]),
+            (0, counts(2)),
+        );
+        assert_eq!(
+            count_suppressed(
+                temp.path(),
+                source,
+                &["--baseline", baseline, "--baseline-error-level=error"]
+            ),
+            (1, counts(1)),
+            "A baselined error that is still shown as an error is not suppressed",
         );
     }
 
