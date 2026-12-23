@@ -3451,10 +3451,14 @@ fn test_bundled_third_party_stub_uses_importer_environment() {
 }
 
 /// Two apps share a Python environment, and each has its own `numpy` in its `search-path`. A
-/// bundled third-party stub that they import resolves `numpy` in the environment only.
-/// TODO(https://github.com/pyrefly-org/pyrefly/issues/5865): it should find each app's `numpy`.
+/// bundled third-party stub that they import still resolves `numpy` in the environment.
+///
+/// This is currently intentional. A stub takes the importer's site-package path, because that path
+/// describes the Python environment that both run in. A `search-path` belongs to the project whose
+/// config sets it, and does not apply to the modules that the project imports. Checking the
+/// project's directory or passing `--config` are options for using one config for every module.
 #[test]
-fn test_bundled_third_party_stub_uses_importer_search_path() {
+fn test_bundled_third_party_stub_ignores_importer_search_path() {
     let temp_dir = TempDir::new().unwrap();
     let root = temp_dir.path();
     let write_numpy = |dir: &str, field: &str| {
