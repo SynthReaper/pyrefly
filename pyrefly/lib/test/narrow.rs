@@ -5098,6 +5098,27 @@ def f2(x: dict[str, int]):
     "#,
 );
 
+// When only one branch assigns `z = y`, testing `z` narrows `y` too. Two conditions of a
+// comprehension that test `z` must not give their narrows of `y` the same key.
+testcase!(
+    test_repeated_comprehension_conditions_narrow_assigned_name,
+    r#"
+from typing import Literal, assert_type
+def repeated(x: bool, y: int | None) -> None:
+    if x:
+        z = y
+    [assert_type(y, int) for _ in range(3) if z if z]  # E: `z` may be uninitialized
+def negated(x: bool, y: int | None) -> None:
+    if x:
+        z = y
+    [assert_type(y, Literal[0] | None) for _ in range(3) if not z if not z]  # E: `z` may be uninitialized
+def two_clauses(x: bool, y: int | None) -> None:
+    if x:
+        z = y
+    {assert_type(y, int) for _ in range(3) if z if x for _ in range(3) if z if z}  # E: `z` may be uninitialized
+"#,
+);
+
 // Regression test for a case that used to crash pyrefly due to duplicate narrow ranges
 testcase!(
     test_redundant_elif,
