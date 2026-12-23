@@ -6057,6 +6057,58 @@ fn goto_def_of_global_written_in_function() {
     assert_eq!(report.matches("3 | g = C()").count(), 2, "got: {report}");
 }
 
+// An assignment that rebinds a class, as `C = decorate(C)`, leads to the class, also if a call made
+// the class, or if another branch defines a class with the same name.
+#[test]
+fn goto_def_of_class_rebound_with_itself() {
+    let code = r#"
+from collections import namedtuple
+
+def decorate(c): return c
+
+class C: ...
+C = decorate(C)
+x = C()
+#   ^
+P = namedtuple("P", "x y")
+P = decorate(P)
+y = P(1, 2)
+#   ^
+if input():
+    class Base: ...
+    Base = decorate(Base)
+else:
+    class Base: ...
+z = Base()
+#   ^
+"#;
+    let report = get_batched_lsp_operations_report_allow_error(&[("main", code)], get_test_report);
+    assert_eq!(
+        r#"
+# main.py
+8 | x = C()
+        ^
+Definition Result:
+6 | class C: ...
+          ^
+
+12 | y = P(1, 2)
+         ^
+Definition Result:
+10 | P = namedtuple("P", "x y")
+     ^
+
+19 | z = Base()
+         ^
+Definition Result:
+15 |     class Base: ...
+               ^^^^
+"#
+        .trim(),
+        report.trim(),
+    );
+}
+
 // A class body's read of a name that the class may leave unset can find the module's or the
 // builtins' binding instead, but it navigates to the class's binding, as a read after a join
 // navigates to one of the joined bindings.

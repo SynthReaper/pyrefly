@@ -2247,6 +2247,11 @@ fn references_to_a_class_rebound_with_itself() {
             "def decorate(c): return c\nclass Foo: ...\nFoo = decorate(Foo)\n# ^\nFoo()\n",
             "references: 2:7, 3:1, 3:16, 5:1\nwithout reassignments: 2:7, 3:16, 5:1\nhighlights: 2:7, 3:1, 3:16, 5:1",
         ),
+        // A call can make the class too.
+        (
+            "from collections import namedtuple\ndef decorate(c): return c\nFoo = namedtuple(\"Foo\", \"x\")\n# ^\nFoo = decorate(Foo)\nFoo(1)\n",
+            "references: 3:1, 5:1, 5:16, 6:1\nwithout reassignments: 3:1, 5:16, 6:1\nhighlights: 3:1, 5:1, 5:16, 6:1",
+        ),
     ] {
         let report = reference_modes(&[("main", code)]);
         assert_eq!(report.trim(), expected, "{report}");

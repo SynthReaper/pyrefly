@@ -2004,8 +2004,11 @@ impl Answers {
                 let (imported_module_name, imported_name) =
                     match key_to_intermediate_definition(&mut walk, idx) {
                         None => continue,
-                        Some(IntermediateDefinition::Local(_)) => continue,
-                        Some(IntermediateDefinition::Module(..)) => continue,
+                        Some(
+                            IntermediateDefinition::Local(_)
+                            | IntermediateDefinition::Module(..)
+                            | IntermediateDefinition::Rebinding(_),
+                        ) => continue,
                         Some(IntermediateDefinition::NamedImport(
                             _import_key,
                             module_name,

@@ -2280,6 +2280,13 @@ impl<'a> Transaction<'a> {
                     Some((def_handle, export))
                 }
             }
+            IntermediateDefinition::Rebinding(class) => {
+                let answers = self.get_answers(handle)?;
+                let bindings = answers.bindings();
+                let class =
+                    create_intermediate_definition_from(bindings, bindings.idx_to_key(class))?;
+                self.resolve_intermediate_definition(handle, class, preference)
+            }
             IntermediateDefinition::Module(import_range, name, is_renamed_import) => {
                 if matches!(preference.import_behavior, ImportBehavior::StopAtEverything)
                     || matches!(
@@ -6483,25 +6490,29 @@ impl<'a> Transaction<'a> {
                 .copied()
                 .filter(|range| *range != definition_range),
         );
-        let preference = FindPreference {
-            import_behavior: ImportBehavior::StopAtRenamedImports,
-            prefer_pyi: false,
-            ..Default::default()
-        };
-        // With `alias_imports`, a name also leads to one of the definitions if that is an import.
-        let preferences =
-            iter::once(preference).chain(options.alias_imports.then_some(FindPreference {
-                import_behavior: ImportBehavior::StopAtEverything,
-                ..preference
-            }));
-        let is_local = |(def_handle, export): (Handle, Export)| {
-            def_handle.path() == handle.path() && definition_ranges.contains(&export.location)
-        };
+        // Whether go-to-definition from `key` leads to one of the definitions. With `alias_imports`,
+        // that can be an import.
         let is_valid_key = |key: &Key| {
-            preferences.clone().any(|preference| {
-                self.find_export_for_key(handle, key, preference)
-                    .is_ok_and(|export| export.is_some_and(is_local))
-            })
+            iter::once(ImportBehavior::StopAtRenamedImports)
+                .chain(
+                    options
+                        .alias_imports
+                        .then_some(ImportBehavior::StopAtEverything),
+                )
+                .any(|import_behavior| {
+                    let preference = FindPreference {
+                        import_behavior,
+                        prefer_pyi: false,
+                        ..Default::default()
+                    };
+                    self.find_export_for_key(handle, key, preference)
+                        .is_ok_and(|export| {
+                            export.is_some_and(|(def_handle, export)| {
+                                def_handle.path() == handle.path()
+                                    && definition_ranges.contains(&export.location)
+                            })
+                        })
+                })
         };
         references.extend(bindings.dunder_all_entries().iter().filter_map(|entry| {
             (entry.id == *expected_name
@@ -6512,98 +6523,73 @@ impl<'a> Transaction<'a> {
         }));
         let index = answers.def_use_index();
         let definition_key = |range: TextRange| binding_at(bindings, expected_name, range);
-        let assignments: Vec<Idx<Key>> = definition_ranges
+        // The bindings that may lead to one of the definitions without being one: the assignments to
+        // the name in its scope, which can rebind a class, and the imports of the name, as
+        // `from m import x` in `m` is, also through a module that re-exports `x`. An import under
+        // another name binds that name, whose reads are not references of this one.
+        let scope = reference_assignment_group(bindings, expected_name, definition_range)
+            .into_iter()
+            .flat_map(|(static_range, branches)| {
+                branches
+                    .iter()
+                    .map(|branch| branch.value_key)
+                    .chain(definition_key(static_range))
+            });
+        let imports = index.imports().iter().copied().filter(|idx| {
+            matches!(
+                bindings.get(*idx),
+                Binding::Import(import)
+                    if import.name == *expected_name
+                        && !matches!(import.alias, ImportAlias::Renamed(_))
+            )
+        });
+        // The definitions, and the bindings that lead to one of them as go-to-definition from them
+        // does. Each read that one of these reaches may be a read of a definition.
+        let leading: SmallSet<Idx<Key>> = definition_ranges
             .iter()
             .copied()
             .filter_map(definition_key)
-            .collect();
-        // The imports that bind the name, as `from m import x` does in `m`. An import under another
-        // name binds that name, whose reads are not references of this one.
-        let imports: Vec<Idx<Key>> = index
-            .imports()
-            .iter()
-            .copied()
-            .filter(|idx| {
-                matches!(
-                    bindings.get(*idx),
-                    Binding::Import(import)
-                        if import.name == *expected_name
-                            && !matches!(import.alias, ImportAlias::Renamed(_))
-                )
-            })
+            .chain(
+                scope
+                    .chain(imports)
+                    .filter(|idx| is_valid_key(bindings.idx_to_key(*idx))),
+            )
             .collect();
         // An import that finds the variable, in a function for example, changes with it.
         if options.alias_imports {
-            let keys = imports.iter().map(|idx| bindings.idx_to_key(*idx));
-            references.extend(keys.filter(|key| is_valid_key(key)).map(Ranged::range));
-        }
-        // With the reads that other definitions share, a read counts when one of the definitions
-        // reaches it, from the module's def-use index. With the other assignments, so does a read
-        // that an import of the name reaches when the import resolves to one of them, as
-        // `from m import x` in `m` does, also through a module that re-exports `x`: such an import
-        // is another assignment of the name. A read also counts when its go-to-definition lands on
-        // one of the definitions, which is the only test without the shared reads. With the other
-        // assignments, the index finds every such read too, so the test is left out; without them,
-        // go-to-definition can go to a definition that the read does not reach: after `class X`
-        // and `X = decorate(X)`, a read of `X` goes to the class.
-        let shared: Vec<Idx<Key>> = if options.include_shared_reads {
-            let shared_imports = imports.iter().copied().filter(|idx| {
-                options.include_reassignments && is_valid_key(bindings.idx_to_key(*idx))
-            });
-            assignments.iter().copied().chain(shared_imports).collect()
-        } else {
-            Vec::new()
-        };
-        let test_go_to_definition = !options.include_shared_reads || !options.include_reassignments;
-        // Go-to-definition from a read lands on one of the definitions only when the read reaches
-        // one of them, an assignment of the name in the same scope, which can rebind a class that
-        // go-to-definition goes to, or an import of the name, which go-to-definition resolves.
-        let others: Vec<Idx<Key>> = if test_go_to_definition {
-            let scope = reference_assignment_group(bindings, expected_name, definition_range)
-                .into_iter()
-                .flat_map(|(static_range, branches)| {
-                    branches
-                        .iter()
-                        .map(|branch| branch.value_key)
-                        .chain(definition_key(static_range))
-                });
-            assignments
-                .iter()
-                .copied()
-                .chain(scope)
-                .chain(imports)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let mut reads: Vec<(ShortIdentifier, bool)> = shared
-            .iter()
-            .flat_map(|idx| index.uses(*idx).iter().map(|read| (*read, true)))
-            .chain(
-                others
+            references.extend(
+                leading
                     .iter()
-                    .flat_map(|idx| index.uses(*idx).iter().map(|read| (*read, false))),
-            )
+                    .filter(|idx| matches!(bindings.get(**idx), Binding::Import(_)))
+                    .map(|idx| bindings.idx_to_key(*idx).range()),
+            );
+        }
+        let mut reads: Vec<ShortIdentifier> = leading
+            .iter()
+            .flat_map(|idx| index.uses(*idx).iter().copied())
             .collect();
-        // The reads that the shared definitions reach come first among those at one position.
-        reads.sort_by_key(|(read, shared)| (read.range().start(), !shared));
-        reads.dedup_by_key(|(read, _)| read.range().start());
+        reads.sort_by_key(|read| read.range().start());
+        reads.dedup();
         let mut walk = bindings.use_def();
+        // Whether the nearest binding that reaches a read, which go-to-definition from the read
+        // takes, is one of these.
+        let mut nearest_leads = |read: ShortIdentifier| {
+            bindings
+                .read_target(read)
+                .and_then(|target| find_definition_key_from(&mut walk, target))
+                .is_some_and(|key| leading.contains(&bindings.key_to_idx(key)))
+        };
         // A type read from a docstring, or a name in a string whose escapes or parts shift the
         // ranges of its names, is not a name in the source, so it is never a reference.
         references.extend(
             reads
                 .into_iter()
-                .filter(|(read, shared)| {
+                .filter(|read| {
                     !bindings.in_docstring_type(read.range())
                         && !bindings.in_inexact_string(read.range())
-                        && (*shared
-                            || preferences.clone().any(|preference| {
-                                self.find_export_for_read(&mut walk, handle, *read, preference)
-                                    .is_some_and(is_local)
-                            }))
+                        && (options.include_shared_reads || nearest_leads(*read))
                 })
-                .map(|(read, _)| read.range()),
+                .map(|read| read.range()),
         );
         Some(references)
     }

@@ -636,6 +636,51 @@ def h():
     assert!(report.contains("Callee: main.foo"), "{report}");
 }
 
+// A call that an assignment such as `C = decorate(C)` reaches is a call of the class, also if a call
+// made the class, or if go-to-definition from the call goes to a class in another branch.
+#[test]
+fn find_callers_of_a_class_rebound_with_itself() {
+    let code = r#"
+from collections import namedtuple
+
+def decorate(c): return c
+
+def caller():
+    P = namedtuple("P", "x y")
+    #^
+    P = decorate(P)
+    P(1, 2)
+    if input():
+        class Base: ...
+    else:
+        class Base: ...
+        #     ^
+        Base = decorate(Base)
+    Base()
+"#;
+    let report = get_batched_lsp_operations_report(&[("main", code)], get_callers_report);
+    assert_eq!(
+        r#"
+# main.py
+7 |     P = namedtuple("P", "x y")
+         ^
+Caller: main.caller
+Call site:
+10 |     P(1, 2)
+         ^^^^^^^
+
+14 |         class Base: ...
+                   ^
+Caller: main.caller
+Call site:
+17 |     Base()
+         ^^^^^^
+"#
+        .trim(),
+        report.trim(),
+    );
+}
+
 // A call that either of two functions may serve, after an `if` that defines one of them and an
 // `else` that defines the other, is an incoming call of both.
 #[test]
