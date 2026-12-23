@@ -1896,7 +1896,7 @@ impl IncrementalCheckCommand {
                 &defaults,
                 sourcedb_errors,
                 upsell,
-                |_, _| (),
+                |_, _, _| (),
             );
             transaction.discard_queued_steps();
             result.map(|(status, ())| status)
@@ -2054,7 +2054,7 @@ impl CheckArgs {
             config_finder,
             upsell,
             thread_count,
-            |errors, relative_to| CheckResult::new(errors, relative_to, 0),
+            |errors, _, relative_to| CheckResult::new(errors, relative_to, 0),
         )?;
         Ok((
             status,
@@ -2066,8 +2066,8 @@ impl CheckArgs {
     }
 
     /// Run a one-shot type check. Returns the exit status, the number of files checked,
-    /// and what `inspect` makes of the displayed diagnostics, given the path they are
-    /// displayed relative to.
+    /// and what `inspect` makes of the displayed diagnostics and of those that ignore
+    /// comments suppress, given the path they are displayed relative to.
     pub(crate) fn run_once_with<R>(
         self,
         version: &str,
@@ -2075,7 +2075,7 @@ impl CheckArgs {
         config_finder: ConfigFinder,
         upsell: UpsellDecision,
         thread_count: ThreadCount,
-        inspect: impl FnOnce(&[CollectedDiagnostic<'_>], &Path) -> R,
+        inspect: impl FnOnce(&[CollectedDiagnostic<'_>], &[CollectedDiagnostic<'_>], &Path) -> R,
     ) -> anyhow::Result<(CommandExitStatus, usize, R)> {
         self.output.validate_outputs()?;
         let mut timings = Timings::new(&self.output);
@@ -2093,7 +2093,11 @@ impl CheckArgs {
         );
         if handles.is_empty() {
             let relative_to = resolve_relative_to(self.output.relative_to.as_ref());
-            return Ok((CommandExitStatus::Success, 0, inspect(&[], &relative_to)));
+            return Ok((
+                CommandExitStatus::Success,
+                0,
+                inspect(&[], &[], &relative_to),
+            ));
         }
 
         let create_state = module_timings.as_deref().map(|t| t.phase("Create state"));
@@ -2203,7 +2207,7 @@ impl CheckArgs {
             require_levels.specified,
             // Snippet checks are interactive ad-hoc inputs — never upsell.
             UpsellDecision::Skip,
-            |errors, relative_to| CheckResult::new(errors, relative_to, 1),
+            |errors, _, relative_to| CheckResult::new(errors, relative_to, 1),
         )?;
         Ok((status, check_result))
     }
@@ -2246,7 +2250,7 @@ impl CheckArgs {
         sourcedb_errors: Vec<ConfigError>,
         require: Require,
         upsell: UpsellDecision,
-        inspect: impl FnOnce(&[CollectedDiagnostic<'_>], &Path) -> R,
+        inspect: impl FnOnce(&[CollectedDiagnostic<'_>], &[CollectedDiagnostic<'_>], &Path) -> R,
     ) -> anyhow::Result<(CommandExitStatus, R)> {
         let run = self.prepare_cli_run(timings, transaction, version, handles)?;
         transaction.run(handles, require, None);
@@ -2393,7 +2397,8 @@ impl CheckArgs {
     }
 
     /// Report the diagnostics of a run, and return what `inspect` makes of the diagnostics
-    /// it displays, given the path they are displayed relative to.
+    /// it displays and of those that ignore comments suppress, given the path they are
+    /// displayed relative to.
     fn finish_cli_run<R>(
         &self,
         run: PreparedCliRun,
@@ -2403,7 +2408,7 @@ impl CheckArgs {
         defaults: &OutputDefaults,
         mut sourcedb_errors: Vec<ConfigError>,
         upsell: UpsellDecision,
-        inspect: impl FnOnce(&[CollectedDiagnostic<'_>], &Path) -> R,
+        inspect: impl FnOnce(&[CollectedDiagnostic<'_>], &[CollectedDiagnostic<'_>], &Path) -> R,
     ) -> anyhow::Result<(CommandExitStatus, R)> {
         let PreparedCliRun {
             mut timings,
@@ -2578,7 +2583,7 @@ impl CheckArgs {
             } else {
                 CommandExitStatus::Success
             };
-            return Ok((status, inspect(&[], &relative_to)));
+            return Ok((status, inspect(&[], &collected.suppressed, &relative_to)));
         }
 
         // Filter by the shown severity. Directives are not subject to this
@@ -2954,7 +2959,7 @@ impl CheckArgs {
         } else {
             CommandExitStatus::Success
         };
-        let inspected = inspect(&output_errors, &relative_to);
+        let inspected = inspect(&output_errors, &collected.suppressed, &relative_to);
         drop(phase);
         transaction.set_module_timings(None);
         if let Some(module_timings) = &module_timings {

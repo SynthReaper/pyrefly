@@ -190,7 +190,7 @@ impl InitArgs {
                 config_finder,
                 upsell,
                 thread_count,
-                |errors, _| errors.len(),
+                |errors, _, _| errors.len(),
             )
             .map(|(status, _, error_count)| (status, error_count))
     }

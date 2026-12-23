@@ -139,7 +139,7 @@ impl SuppressArgs {
                     config_finder,
                     upsell,
                     thread_count,
-                    |errors, _| {
+                    |errors, _, _| {
                         errors
                             .iter()
                             .filter(|e| e.error().error_kind().is_suppressable())
