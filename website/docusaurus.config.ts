@@ -400,6 +400,11 @@ const config: Config = {
                   component: '@site/src/pages/landingPage.tsx',
                   exact: true,
                 });
+                addRoute({
+                  path: '/ps',
+                  component: '@site/src/pages/landingPage.tsx',
+                  exact: true,
+                });
                 // Short vanity URLs under /twt, one per campaign destination.
                 addRoute({
                   path: '/twt',
