@@ -11254,7 +11254,9 @@ impl<'a> BindingsBuilder<'a> {
         // reaches this one.
         let mut decided_earlier = false;
         let last = values.len().saturating_sub(1);
-        for (i, value) in values.iter_mut().enumerate() {
+        let last_end = values.last().map(|value| value.range().end());
+        let mut values = values.iter_mut().enumerate().peekable();
+        while let Some((i, value)) = values.next() {
             let tested = i < last || last_tested;
             let (false_path, ops) =
                 self.bind_test_from(value, &mut usage.as_condition(), start, tested);
@@ -11271,7 +11273,14 @@ impl<'a> BindingsBuilder<'a> {
                 }
             }
             // An operand that always decides the operation makes the rest of it unreachable.
-            if static_value == short_circuit {
+            if static_value == short_circuit && !decided_earlier {
+                if let Some((_, next)) = values.peek()
+                    && let Some(end) = last_end
+                    && !self.scopes.has_terminated()
+                {
+                    // No other checker reports such an operand, so it is not reported either.
+                    self.record_unchecked(TextRange::new(next.range().start(), end));
+                }
                 self.scopes.set_definitely_unreachable(true);
                 decided_earlier = true;
             }

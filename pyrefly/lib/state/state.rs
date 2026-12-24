@@ -1529,6 +1529,7 @@ impl<'a> Transaction<'a> {
                             load: x.get_load(token)?,
                             parse_errors: x.parse_errors(token),
                             binding_errors: x.binding_errors(token),
+                            unchecked: x.unchecked(token),
                             solve_errors: x.solve_errors(token),
                             import_cycle_errors: self.data.import_cycles.errors(handle),
                             module_ranges: x.module_ranges(token),

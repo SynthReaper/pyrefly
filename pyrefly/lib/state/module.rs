@@ -43,6 +43,7 @@ use dupe::OptionDupedExt;
 use parking_lot::Condvar;
 use parking_lot::Mutex;
 use ruff_python_ast::ModModule;
+use ruff_text_size::TextRange;
 
 use crate::alt::answers::Answers;
 use crate::alt::answers::LookupAnswer;
@@ -501,6 +502,15 @@ pub(crate) trait ModuleStateReader {
             .or_else(|| {
                 self.get_solutions(token)
                     .map(|solutions| solutions.binding_errors().dupe())
+            })
+    }
+    /// The unchecked code that the binder found, as merged ranges.
+    fn unchecked(&self, token: ReadToken<'_>) -> Option<Arc<[TextRange]>> {
+        self.get_solutions(token)
+            .map(|solutions| solutions.unchecked().dupe())
+            .or_else(|| {
+                self.get_answers(token)
+                    .map(|answers| answers.bindings().unchecked().dupe())
             })
     }
     fn solve_errors(&self, token: ReadToken<'_>) -> Option<ModuleDiagnostics> {

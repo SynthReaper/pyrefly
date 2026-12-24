@@ -565,6 +565,9 @@ pub(crate) struct Bindings {
     module_info: Module,
     parse_errors: ModuleDiagnostics,
     binding_errors: ModuleDiagnostics,
+    /// The unchecked code that the binder finds, as merged ranges. See
+    /// `BindingsBuilder::record_unchecked`.
+    unchecked: Arc<[TextRange]>,
     sys_info: SysInfo,
     table: BindingTable,
     reads: ReadTable,
@@ -712,6 +715,8 @@ pub(crate) struct BindingsBuilder<'a> {
     /// Ranges of code that follows an exit taken only because of a test of the environment, e.g.
     /// the code after `if sys.version_info < (3, 13): return`. See `Bindings::in_inactive_code`.
     inactive_ranges: Vec<TextRange>,
+    /// Ranges of unchecked code. See `BindingsBuilder::record_unchecked`.
+    unchecked: Vec<TextRange>,
     pub(crate) lookup: &'a dyn LookupExport,
     pub(crate) sys_info: SysInfo,
     pub(crate) metadata: BindingsMetadata,
@@ -850,7 +855,7 @@ fn merge_ranges(mut ranges: Vec<TextRange>) -> Vec<TextRange> {
 }
 
 /// Whether `range` lies inside one of `ranges`, which must come from `merge_ranges`.
-fn ranges_contain(ranges: &[TextRange], range: TextRange) -> bool {
+pub(crate) fn ranges_contain(ranges: &[TextRange], range: TextRange) -> bool {
     let idx = ranges.partition_point(|r| r.start() <= range.start());
     idx > 0 && ranges[idx - 1].contains_range(range)
 }
@@ -887,6 +892,12 @@ impl Bindings {
 
     pub(crate) fn binding_errors(&self) -> &ModuleDiagnostics {
         &self.binding_errors
+    }
+
+    /// The unchecked code that the binder finds, as merged ranges. See
+    /// `BindingsBuilder::record_unchecked`.
+    pub(crate) fn unchecked(&self) -> &Arc<[TextRange]> {
+        &self.unchecked
     }
 
     pub(crate) fn sys_info(&self) -> &SysInfo {
@@ -1478,6 +1489,7 @@ impl Bindings {
             docstring_type_ranges: Vec::new(),
             inexact_string_ranges: Vec::new(),
             inactive_ranges: Vec::new(),
+            unchecked: Vec::new(),
             lookup,
             sys_info,
             errors,
@@ -1704,6 +1716,7 @@ impl Bindings {
             module_info,
             parse_errors,
             binding_errors: ModuleDiagnostics::default(),
+            unchecked: merge_ranges(builder.unchecked).into(),
             sys_info: builder.sys_info,
             table: builder.table,
             reads: builder.reads,
@@ -2522,26 +2535,48 @@ impl<'a> BindingsBuilder<'a> {
         Some(TextRange::new(first.range().start(), last.range().end()))
     }
 
-    pub(crate) fn report_unreachable_body(&self, body: &[Stmt]) {
+    pub(crate) fn report_unreachable_body(&mut self, body: &[Stmt]) {
         if let Some(range) = self.unreachable_body_range(body) {
-            self.error(
-                range,
-                ErrorKind::Unreachable,
-                "This code is unreachable".to_owned(),
-            );
+            self.record_unchecked(range);
+            self.label_unreachable(range);
         }
     }
 
     /// Report a body that the configuration rules out by a test of the environment. The body is
     /// not bound, so nothing in it is checked.
-    pub(crate) fn report_inactive_body(&self, body: &[Stmt]) {
+    pub(crate) fn report_inactive_body(&mut self, body: &[Stmt]) {
         if let Some(range) = self.unreachable_body_range(body) {
-            self.error(
-                range,
-                ErrorKind::InactiveCode,
-                "This code is inactive for the current type-checking configuration".to_owned(),
-            );
+            self.record_unchecked(range);
+            self.label_inactive(range);
         }
+    }
+
+    /// Record `range` as unchecked code: code that never runs under the configuration being
+    /// checked. Unchecked code is reported with one of two labels: unreachable code, which no
+    /// configuration runs, and inactive code, which a test of the environment rules out under this
+    /// configuration but which runs under another. Some unchecked code has no label, such as the
+    /// operands after one that decides a boolean operation, which no other checker reports either.
+    pub(crate) fn record_unchecked(&mut self, range: TextRange) {
+        self.unchecked.push(range);
+    }
+
+    /// Label `range`, unchecked code that no configuration runs, as unreachable.
+    fn label_unreachable(&self, range: TextRange) {
+        self.error(
+            range,
+            ErrorKind::Unreachable,
+            "This code is unreachable".to_owned(),
+        );
+    }
+
+    /// Label `range`, unchecked code that a test of the environment rules out under the
+    /// configuration being checked, as inactive.
+    fn label_inactive(&self, range: TextRange) {
+        self.error(
+            range,
+            ErrorKind::InactiveCode,
+            "This code is inactive for the current type-checking configuration".to_owned(),
+        );
     }
 
     /// Skip a suite that the configuration rules out, without binding it. `unreachable` says
@@ -2833,11 +2868,8 @@ impl<'a> BindingsBuilder<'a> {
             );
         }
         if let (Some(start), Some(end)) = (certain_start, suite_end) {
-            self.error(
-                TextRange::new(start, end),
-                ErrorKind::Unreachable,
-                "This code is unreachable".to_owned(),
-            );
+            self.record_unchecked(TextRange::new(start, end));
+            self.label_unreachable(TextRange::new(start, end));
         }
         if certain_start.is_some() {
             self.in_unreachable_suite = false;

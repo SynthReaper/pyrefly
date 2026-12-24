@@ -1134,6 +1134,9 @@ pub struct Solutions {
     module_info: Module,
     parse_errors: ModuleDiagnostics,
     binding_errors: ModuleDiagnostics,
+    /// The unchecked code that the binder found, as merged ranges. See
+    /// `BindingsBuilder::record_unchecked`.
+    unchecked: Arc<[TextRange]>,
     solve_errors: ModuleDiagnostics,
     data: Arc<SolutionsData>,
     metadata: Arc<BindingsMetadata>,
@@ -1249,6 +1252,10 @@ impl Solutions {
 
     pub(crate) fn binding_errors(&self) -> &ModuleDiagnostics {
         &self.binding_errors
+    }
+
+    pub(crate) fn unchecked(&self) -> &Arc<[TextRange]> {
+        &self.unchecked
     }
 
     pub(crate) fn solve_errors(&self) -> &ModuleDiagnostics {
@@ -2057,6 +2064,7 @@ impl Answers {
             module_info: bindings.module().dupe(),
             parse_errors: bindings.parse_errors().dupe(),
             binding_errors: bindings.binding_errors().dupe(),
+            unchecked: bindings.unchecked().dupe(),
             solve_errors: self.errors.take(),
             data: self.solutions.dupe(),
             metadata: bindings.metadata().dupe(),

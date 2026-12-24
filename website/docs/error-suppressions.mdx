@@ -49,7 +49,8 @@ x: int = 1  # pyrefly: ignore[bad-assignment, unused-ignore]
 ```
 
 This also suppresses the diagnostic when `unused-ignore` is the only listed code.
-Other suppression comments still produce unused-ignore diagnostics.
+Other suppression comments still produce unused-ignore diagnostics, except in
+unreachable or inactive code, where a comment is never reported as unused.
 Explicit cleanup with `pyrefly suppress --remove-unused` still removes unused
 suppressions, including comments that contain `unused-ignore`.
 
