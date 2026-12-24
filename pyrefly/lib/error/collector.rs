@@ -430,8 +430,9 @@ impl ErrorCollector {
         ModuleDiagnostics(errors.items.into())
     }
 
-    pub(crate) fn extend(&self, other: ErrorCollector) {
-        if self.is_active() {
+    pub(crate) fn extend(&self, mut other: ErrorCollector) {
+        // Most of the collectors that a check of a call or an expression creates stay empty.
+        if self.is_active() && !other.errors.get_mut().is_empty() {
             self.errors.lock().extend(other.errors.into_inner());
         }
     }
