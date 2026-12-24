@@ -4278,9 +4278,10 @@ impl<'a> BindingsBuilder<'a> {
         owner_name: TextRange,
         display_owner: Option<Name>,
     ) {
-        for (index, x) in x.type_params.iter_mut().enumerate() {
-            let name = x.name().clone();
-
+        // Python evaluates bounds, constraints and defaults lazily, so each can name every type
+        // parameter in the list, whatever their order.
+        for (index, param) in x.type_params.iter().enumerate() {
+            let name = param.name();
             // Check for shadowing of type parameters in enclosing Annotation scopes
             if self
                 .scopes
@@ -4295,7 +4296,19 @@ impl<'a> BindingsBuilder<'a> {
                     ),
                 );
             }
-
+            self.scopes.register_variable(name);
+            // A duplicate name is a syntax error, and means the first parameter of that name.
+            if !x.type_params[..index]
+                .iter()
+                .any(|x| x.name().id == name.id)
+            {
+                self.scopes.add_name_to_current_static(name);
+                let idx = self.idx_for_promise(Key::Definition(ShortIdentifier::new(name)));
+                self.bind_name(&name.id, idx, FlowStyle::Other);
+            }
+        }
+        for (index, x) in x.type_params.iter_mut().enumerate() {
+            let name = x.name().clone();
             let mut default = None;
             let mut bound = None;
             let mut constraints = None;
@@ -4367,7 +4380,6 @@ impl<'a> BindingsBuilder<'a> {
                     QuantifiedKind::TypeVarTuple
                 }
             };
-            self.scopes.add_name_to_current_static(&name);
             // The bound and the default each get their own key, so that building this
             // parameter does not evaluate either of them. A parameter with neither allocates
             // no key at all, which is the common case.
@@ -4422,15 +4434,14 @@ impl<'a> BindingsBuilder<'a> {
                 anchor,
                 QuantifiedOrigin::Pep695(decl),
             );
-            self.bind_definition(
-                &name,
+            self.insert_binding(
+                Key::Definition(ShortIdentifier::new(&name)),
                 Binding::TypeParameter(Box::new(TypeParameter {
                     name: name.id.clone(),
                     identity,
                     kind,
                     owner: display_owner.clone(),
                 })),
-                FlowStyle::Other,
             );
         }
     }

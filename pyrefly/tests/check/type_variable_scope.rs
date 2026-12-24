@@ -741,6 +741,36 @@ class A[T]:
     "#,
 );
 
+// Python evaluates bounds, constraints and defaults lazily, so they can name any type parameter of
+// their list. The typing spec allows only a default to name another, which must come before it.
+testcase!(
+    test_type_parameters_are_in_scope_in_their_own_list,
+    r#"
+from typing import Callable
+
+class Cmp[T]: ...
+
+def itself[T: Cmp[T]](x: T) -> T: ...  # E: Type variable bounds and constraints must be concrete
+def later[T: list[U], U](x: T, y: U) -> T: ...  # E: Type variable bounds and constraints must be concrete
+def quoted[T: "list[U]", U](x: T, y: U) -> T: ...  # E: Type variable bounds and constraints must be concrete
+def constraint[T: (list[U], int), U](x: T, y: U) -> T: ...  # E: Type variable bounds and constraints must be concrete
+def param_spec[T: Callable[P, int], **P](x: T, *args: P.args, **kwargs: P.kwargs) -> T: ...  # E: Type variable bounds and constraints must be concrete
+def later_default[T = list[U], U = int](x: T, y: U) -> T: ...  # E: Default of type parameter `T` refers to out-of-scope type parameter `U`
+def own_default[T = list[T]](x: T) -> T: ...  # E: Default of type parameter `T` refers to out-of-scope type parameter `T`
+
+type A[T: list[U], U] = tuple[T, U]  # E: Type variable bounds and constraints must be concrete
+    "#,
+);
+
+testcase!(
+    test_type_parameter_hides_outer_name_in_earlier_bound,
+    r#"
+class U: ...
+
+class C[T: list[U], U]: ...  # E: Type variable bounds and constraints must be concrete
+    "#,
+);
+
 // https://github.com/pyrefly-org/pyrefly/issues/6016
 testcase!(
     test_outer_class_scoped_tparam_in_nested_class_method,
