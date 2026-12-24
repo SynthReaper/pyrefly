@@ -1081,6 +1081,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
 
     pub(crate) fn calculate_typed_dict_field(
         &self,
+        class: &Class,
         metadata: &ClassMetadata,
         name: &Name,
         range: TextRange,
@@ -1141,11 +1142,11 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         {
             // If this is a TypedDict field, make sure it is compatible with any inherited metadata
             // restricting extra items.
-            let inherited_extra = metadata.base_class_objects().iter().find_map(|base| {
-                self.get_metadata_for_class(base)
-                    .typed_dict_metadata()
-                    .map(|m| (base, m.extra_items.clone()))
-            });
+            let inherited_extra = self
+                .get_base_types_for_class(class)
+                .iter()
+                .find(|base| self.is_typed_dict_class(base.class_object()))
+                .map(|base| (base, self.typed_dict_extra_items(base)));
             match inherited_extra {
                 Some((base, ExtraItems::Closed)) => {
                     self.error(

@@ -3585,3 +3585,16 @@ def f(c: type[TD], g: type[GTD[int]]) -> None:
     g(x="s")  # E: Argument `Literal['s']` is not assignable to parameter `x` with type `int`
 "#,
 );
+
+testcase!(
+    test_fields_agree_with_generic_extra_items_of_base,
+    r#"
+from typing import NotRequired, TypedDict
+
+class Extra[T](TypedDict, extra_items=T): ...
+class Good(Extra[int]):
+    foo: NotRequired[int]
+class Bad(Extra[int]):
+    foo: NotRequired[str]  # E: `str` is not consistent with `extra_items` type `int` of TypedDict `Extra`
+"#,
+);
