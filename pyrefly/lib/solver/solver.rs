@@ -51,6 +51,7 @@ use pyrefly_types::simplify::simplify_tuples_and_distribute_unpacking;
 use pyrefly_types::simplify::unions;
 use pyrefly_types::simplify::unions_with_literals;
 use pyrefly_types::special_form::SpecialForm;
+use pyrefly_types::tparam_scope::TParamScope;
 use pyrefly_types::tuple::Tuple;
 use pyrefly_types::type_level_dsl::ShapeDslDiagnostic;
 use pyrefly_types::type_var::PreInferenceVariance;
@@ -655,6 +656,13 @@ impl<'e> DisplayWith<dyn TypeEnv + 'e> for Solver {
 /// A number chosen such that all practical types are less than this depth,
 /// but we don't want to stack overflow.
 const TYPE_LIMIT: usize = 20;
+
+/// What stays the same while `resolve_vars` traverses a type.
+struct VarResolution<'a> {
+    policy: VarExpansionPolicy,
+    recurser: &'a VarRecurser,
+    env: &'a dyn TypeEnv,
+}
 
 /// Policy for how `resolve_vars` handles unsolved variables.
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -1337,18 +1345,27 @@ impl Solver {
         recurser: &VarRecurser,
         env: &dyn TypeEnv,
     ) {
-        self.resolve_vars_with_limit(t, TYPE_LIMIT, policy, recurser, None, env);
+        let resolution = VarResolution {
+            policy,
+            recurser,
+            env,
+        };
+        self.resolve_vars_with_limit(t, TYPE_LIMIT, None, &TParamScope::empty(), &resolution);
     }
 
     fn resolve_vars_with_limit(
         &self,
         t: &mut Type,
         limit: usize,
-        policy: VarExpansionPolicy,
-        recurser: &VarRecurser,
         query_var: Option<Var>,
-        env: &dyn TypeEnv,
+        scope: &TParamScope,
+        resolution: &VarResolution,
     ) {
+        let VarResolution {
+            policy,
+            recurser,
+            env,
+        } = *resolution;
         if limit == 0 {
             *t = self.heap.mk_any_implicit();
         } else if let Type::Var(x) = t {
@@ -1361,14 +1378,8 @@ impl Solver {
                         *t = ty.clone();
                         drop(variable);
                         drop(lock);
-                        self.resolve_vars_with_limit(
-                            t,
-                            limit - 1,
-                            policy,
-                            recurser,
-                            query_var,
-                            env,
-                        );
+                        scope.place(t);
+                        self.resolve_vars_with_limit(t, limit - 1, query_var, scope, resolution);
                     }
                     Variable::Quantified { bounds, .. } | Variable::Unwrap(bounds)
                         if policy == VarExpansionPolicy::ExpandWithBounds
@@ -1377,14 +1388,8 @@ impl Solver {
                         *t = bound;
                         drop(variable);
                         drop(lock);
-                        self.resolve_vars_with_limit(
-                            t,
-                            limit - 1,
-                            policy,
-                            recurser,
-                            query_var,
-                            env,
-                        );
+                        scope.place(t);
+                        self.resolve_vars_with_limit(t, limit - 1, query_var, scope, resolution);
                     }
                     _ if policy == VarExpansionPolicy::Force => {
                         drop(variable);
@@ -1410,14 +1415,8 @@ impl Solver {
                         *t = ty;
                         drop(e);
                         drop(lock);
-                        self.resolve_vars_with_limit(
-                            t,
-                            limit - 1,
-                            policy,
-                            recurser,
-                            query_var,
-                            env,
-                        );
+                        scope.place(t);
+                        self.resolve_vars_with_limit(t, limit - 1, query_var, scope, resolution);
                     }
                     _ => {}
                 }
@@ -1425,8 +1424,8 @@ impl Solver {
                 *t = self.heap.mk_any_implicit();
             }
         } else {
-            t.recurse_mut(&mut |t| {
-                self.resolve_vars_with_limit(t, limit - 1, policy, recurser, query_var, env)
+            t.recurse_in_scope_mut(scope, &mut |t, scope| {
+                self.resolve_vars_with_limit(t, limit - 1, query_var, scope, resolution)
             });
         }
     }

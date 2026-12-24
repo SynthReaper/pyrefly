@@ -61,6 +61,7 @@ pub mod simplify;
 pub mod special_form;
 pub mod stdlib;
 pub mod test_type_env;
+pub mod tparam_scope;
 pub mod tuple;
 pub mod type_alias;
 pub mod type_info;

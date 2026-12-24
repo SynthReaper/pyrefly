@@ -26,6 +26,7 @@ use std::cmp::Ordering;
 use std::hash::Hash;
 use std::hash::Hasher;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::LazyLock;
 
 use pyrefly_derive::TypeEq;
@@ -49,6 +50,7 @@ use crate::quantified::QuantifiedAnchor;
 use crate::quantified::QuantifiedIdentity;
 use crate::quantified::QuantifiedOrigin;
 use crate::shaped_array::IntTuple;
+use crate::tparam_scope::TParamScope;
 use crate::tuple::Tuple;
 use crate::type_level_dsl::TypeLevelDslCall;
 use crate::type_level_dsl::TypeLevelDslFunction;
@@ -56,6 +58,7 @@ use crate::type_level_dsl::TypeShapeDslDomain;
 use crate::type_ord::TypeOrd;
 use crate::type_ord::TypeOrdCtx;
 use crate::type_var::PreInferenceVariance;
+use crate::types::TParams;
 use crate::types::Type;
 
 /// The module of the binders that normalized mappers use, which is not a real module.
@@ -183,22 +186,21 @@ impl MapIntTuples {
     /// Recurses through the operation while respecting the mapper's bound parameter.
     pub(crate) fn subst_parts_mut(
         &mut self,
-        shadowed: &mut Vec<Quantified>,
-        f: &mut dyn FnMut(&mut Type, &mut Vec<Quantified>),
+        scope: &TParamScope,
+        f: &mut dyn FnMut(&mut Type, &TParamScope),
     ) {
-        f(&mut self.source, shadowed);
+        f(&mut self.source, scope);
         if let MapIntTuplesInterpretation::ParameterPattern { mapped_member } =
             &mut self.interpretation
         {
-            f(mapped_member, shadowed);
+            f(mapped_member, scope);
         }
         // `Quantified` equality is identity-based, so mutating types nested in the binder does not
         // change which body occurrences it shadows.
-        self.mapper.parameter.recurse_mut(&mut |ty| f(ty, shadowed));
-        let old_len = shadowed.len();
-        shadowed.push(self.mapper.parameter.clone());
-        f(&mut self.mapper.body, shadowed);
-        shadowed.truncate(old_len);
+        self.mapper.parameter.recurse_mut(&mut |ty| f(ty, scope));
+        let mut parameter = Arc::new(TParams::new(vec![self.mapper.parameter.clone()]));
+        scope.visit_mut_within(&mut parameter, &mut self.mapper.body, f);
+        self.mapper.parameter = parameter.as_vec()[0].clone();
         self.mapper.refresh_normalized_body();
     }
 

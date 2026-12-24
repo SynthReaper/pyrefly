@@ -982,3 +982,61 @@ def g(c: C[int]):
     assert_type(c.get(), int)
     "#,
 );
+
+// `outer(vs)` is `inner` of another call, whose `T` is the `V` of this one.
+testcase!(
+    test_nested_function_does_not_capture_type_parameter,
+    r#"
+def outer[T](items: list[T]):
+    def inner[V](v: V, s: T, stop: bool) -> V:
+        vs: list[V] = [v]
+        x: V = outer(vs)(v, v, True)
+        y: int = outer(vs)(1, v, True)
+        outer(vs)(1, 2, True)  # E: `Literal[2]` is not assignable to parameter `s` with type `V`
+        items.append(s)
+        return vs[-1]
+    return inner
+"#,
+);
+
+testcase!(
+    test_recursive_method_does_not_capture_type_argument,
+    r#"
+from typing import Callable, assert_type
+
+class Box[T]:
+    def __init__(self, x: T) -> None:
+        self.x = x
+
+    def map[U](self, f: Callable[[T], U]) -> "Box[U]":
+        assert_type(self.map(f).map(str), Box[str])
+        return Box(f(self.x))
+
+    def two[U](self, x: T, y: U) -> tuple[T, U]:
+        assert_type(Box(y).two(y, 1), tuple[U, int])
+        return (x, y)
+"#,
+);
+
+testcase!(
+    test_method_does_not_capture_type_argument_of_receiver,
+    r#"
+from typing import Self, assert_type
+
+class A[T]:
+    def m[U](self, x: U, y: T) -> tuple[U, T]:
+        assert_type(A[U]().m("a", x), tuple[str, U])
+        assert_type(A[list[U]]().m(y, [x]), tuple[T, list[U]])
+        A[U]().m("a", 1)  # E: `Literal[1]` is not assignable to parameter `y` with type `U`
+        return (x, y)
+
+    def me[U](self, x: U) -> tuple[Self, U]:
+        assert_type(A[U]().me(1), tuple[A[U], int])
+        return (self, x)
+
+    def two[U, V](self, x: U, y: V) -> tuple[T, U, V]:
+        assert_type(A[tuple[V, U]]().two(1, ""), tuple[tuple[V, U], int, str])
+        assert_type(A[V]().two(x, 1), tuple[V, U, int])
+        raise
+"#,
+);

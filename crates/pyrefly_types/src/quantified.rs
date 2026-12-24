@@ -215,19 +215,38 @@ impl TParamOwner {
 
 /// A definition plus an index that disambiguates the quantifieds of the same origin that it owns,
 /// such as the position of a type parameter in its definition's list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AnchorIndex {
     pub anchor: QuantifiedAnchor,
     pub index: u32,
+    /// Tells a copy of a quantified apart from the one that the definition declares, which has
+    /// number 0. See `TParamScope`.
+    copy: u32,
+}
+
+/// Set in the number of a copy that a list around it would capture. See `TParamScope`.
+const CAPTURED: u32 = 1 << 31;
+
+/// Leaves out the number of the copy, because every type argument hashes its parameter's anchor and
+/// copies are rare.
+impl Hash for AnchorIndex {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.anchor.hash(state);
+        self.index.hash(state);
+    }
 }
 
 impl AnchorIndex {
     pub fn new(anchor: QuantifiedAnchor, index: u32) -> Self {
-        Self { anchor, index }
+        Self {
+            anchor,
+            index,
+            copy: 0,
+        }
     }
 
     pub fn first(anchor: QuantifiedAnchor) -> Self {
-        Self { anchor, index: 0 }
+        Self::new(anchor, 0)
     }
 }
 
@@ -403,6 +422,7 @@ impl TypeOrd for Quantified {
             })
             .then_with(|| x.anchor.index.cmp(&y.anchor.index))
             .then_with(|| x.origin.cmp(&y.origin))
+            .then_with(|| x.anchor.copy.cmp(&y.anchor.copy))
     }
 }
 
@@ -447,10 +467,11 @@ impl Display for QuantifiedIdentity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{}@{:?}[{}]:{:?}",
+            "{}@{:?}[{}#{}]:{:?}",
             self.module.name(),
             self.anchor.anchor,
             self.anchor.index,
+            self.anchor.copy,
             self.origin,
         )
     }
@@ -567,6 +588,18 @@ impl Quantified {
     pub fn with_anchor(mut self, anchor: AnchorIndex) -> Self {
         self.identity.anchor = anchor;
         self
+    }
+
+    pub(crate) fn with_copy(&self, copy: u32) -> Self {
+        let mut q = self.clone();
+        q.identity.anchor.copy = copy;
+        q
+    }
+
+    /// This type parameter, marked as not being the one with the same identity that a list around
+    /// it declares.
+    pub(crate) fn as_captured(&self) -> Self {
+        self.with_copy(self.identity.anchor.copy | CAPTURED)
     }
 
     pub fn type_var(

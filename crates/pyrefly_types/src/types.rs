@@ -77,6 +77,7 @@ use crate::shaped_array::IntTuple;
 use crate::simplify::unions;
 use crate::special_form::SpecialForm;
 use crate::stdlib::Stdlib;
+use crate::tparam_scope::TParamScope;
 use crate::tuple::Tuple;
 use crate::type_alias::TypeAliasData;
 use crate::type_level_dsl::ShapeDslDiagnostic;
@@ -1854,57 +1855,65 @@ impl Type {
         }
     }
 
-    /// Visit immediate children, threading enclosing type parameter binders into the visitor.
-    pub fn recurse_with_type_parameter_scopes_mut(
+    /// Visits the immediate children of this type, with the type parameters that are in scope there.
+    #[inline]
+    pub fn recurse_in_scope_mut(
         &mut self,
-        in_scope: &mut Vec<Quantified>,
-        f: &mut dyn FnMut(&mut Type, &mut Vec<Quantified>),
+        scope: &TParamScope,
+        f: &mut impl FnMut(&mut Type, &TParamScope),
     ) {
-        fn recurse_forall<T: VisitMut<Type>>(
-            forall: &mut Forall<T>,
-            in_scope: &mut Vec<Quantified>,
-            f: &mut dyn FnMut(&mut Type, &mut Vec<Quantified>),
-        ) {
-            let old_len = in_scope.len();
-            in_scope.extend(forall.tparams.iter().cloned());
-            // Match `VisitMut` for `Arc<TParams>`: do not mutate bounds/defaults or clone the Arc.
-            forall.body.visit_mut(&mut |ty| f(ty, in_scope));
-            in_scope.truncate(old_len);
-        }
-
         fn recurse_overload(
             overload: &mut Overload,
-            in_scope: &mut Vec<Quantified>,
-            f: &mut dyn FnMut(&mut Type, &mut Vec<Quantified>),
+            scope: &TParamScope,
+            f: &mut dyn FnMut(&mut Type, &TParamScope),
         ) {
             for signature in &mut overload.signatures {
                 match signature {
                     OverloadType::Function(function) => {
-                        function.visit_mut(&mut |ty| f(ty, in_scope));
+                        function.visit_mut(&mut |ty| f(ty, scope));
                     }
-                    OverloadType::Forall(forall) => recurse_forall(forall, in_scope, f),
+                    OverloadType::Forall(forall) => {
+                        scope.visit_mut_within(&mut forall.tparams, &mut forall.body, f);
+                    }
                 }
             }
-            overload.metadata.visit_mut(&mut |ty| f(ty, in_scope));
+            overload.metadata.visit_mut(&mut |ty| f(ty, scope));
         }
 
         match self {
-            Type::Forall(forall) => recurse_forall(forall, in_scope, f),
-            Type::Overload(overload) => recurse_overload(overload, in_scope, f),
+            Type::Forall(forall) => {
+                scope.visit_mut_within(&mut forall.tparams, &mut forall.body, f);
+            }
+            Type::Overload(overload) => recurse_overload(overload, scope, f),
             Type::BoundMethod(method) => {
-                f(&mut method.obj, in_scope);
+                f(&mut method.obj, scope);
                 match &mut method.func {
                     BoundMethodType::Function(function) => {
-                        function.visit_mut(&mut |ty| f(ty, in_scope));
+                        function.visit_mut(&mut |ty| f(ty, scope));
                     }
-                    BoundMethodType::Forall(forall) => recurse_forall(forall, in_scope, f),
-                    BoundMethodType::Overload(overload) => recurse_overload(overload, in_scope, f),
+                    BoundMethodType::Forall(forall) => {
+                        scope.visit_mut_within(&mut forall.tparams, &mut forall.body, f);
+                    }
+                    BoundMethodType::Overload(overload) => recurse_overload(overload, scope, f),
                 }
             }
-            Type::TypeLevelDslCall(call) => {
-                call.subst_parts_mut(in_scope, &mut |ty, in_scope| f(ty, in_scope));
+            Type::TypeLevelDslCall(call) => call.subst_parts_mut(scope, f),
+            _ => self.recurse_mut(&mut |ty| f(ty, scope)),
+        }
+    }
+
+    /// Like `recurse_in_scope_mut`, but visits only the positions that
+    /// `recurse_type_variable_positions` visits.
+    pub fn recurse_with_type_parameter_scopes_mut(
+        &mut self,
+        scope: &TParamScope,
+        f: &mut dyn FnMut(&mut Type, &TParamScope),
+    ) {
+        match self {
+            Type::ClassType(_) | Type::SelfType(_) | Type::Literal(_) => {
+                self.recurse_type_variable_positions_mut(&mut |ty| f(ty, scope))
             }
-            _ => self.recurse_type_variable_positions_mut(&mut |inside| f(inside, in_scope)),
+            _ => self.recurse_in_scope_mut(scope, &mut |ty, scope| f(ty, scope)),
         }
     }
 
@@ -2065,33 +2074,28 @@ impl Type {
             ty: &mut Type,
             mp: &mut dyn FnMut(&Quantified) -> Option<Type>,
             receiver: Option<&Type>,
-            shadowed: &mut Vec<Quantified>,
+            scope: &TParamScope,
         ) {
             match ty {
-                Type::SelfType(_) if let Some(receiver) = receiver => *ty = receiver.clone(),
+                Type::SelfType(_) if let Some(receiver) = receiver => {
+                    *ty = receiver.clone();
+                    scope.place(ty);
+                }
                 Type::Quantified(x) => {
-                    if !shadowed.contains(x)
+                    if !scope.declares(x)
                         && let Some(w) = mp(x)
                     {
                         *ty = w;
+                        scope.place(ty);
                     } else if let Some(receiver) = receiver {
                         // Keep the existing Self rules for a declaration's bounds and defaults.
                         ty.subst_self_type_mut(receiver);
                     }
                 }
-                Type::Forall(forall) => {
-                    let old_len = shadowed.len();
-                    shadowed.extend(forall.tparams.iter().cloned());
-                    ty.recurse_mut(&mut |x| f(x, mp, receiver, shadowed));
-                    shadowed.truncate(old_len);
-                }
-                Type::TypeLevelDslCall(call) => {
-                    call.subst_parts_mut(shadowed, &mut |x, shadowed| f(x, mp, receiver, shadowed));
-                }
-                _ => ty.recurse_mut(&mut |x| f(x, mp, receiver, shadowed)),
+                _ => ty.recurse_in_scope_mut(scope, &mut |x, scope| f(x, mp, receiver, scope)),
             }
         }
-        f(self, mp, receiver, &mut Vec::new());
+        f(self, mp, receiver, &TParamScope::empty());
     }
 
     pub fn subst_mut(&mut self, mp: &SmallMap<&Quantified, &Type>) {

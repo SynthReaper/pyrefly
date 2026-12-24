@@ -17,10 +17,10 @@ use pyrefly_types::callable::Required;
 use pyrefly_types::class::Class;
 use pyrefly_types::function::Function;
 use pyrefly_types::known_class::KnownClass;
-use pyrefly_types::quantified::Quantified;
 use pyrefly_types::simplify::intersect;
 use pyrefly_types::simplify::simplify_tuples_and_distribute_unpacking;
 use pyrefly_types::simplify::unions;
+use pyrefly_types::tparam_scope::TParamScope;
 use pyrefly_types::tuple::Tuple;
 use pyrefly_types::type_lookup::TypeLookupApplication;
 use pyrefly_types::type_lookup::TypeLookupArgs;
@@ -311,7 +311,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         fn visit<Ans: LookupAnswer>(
             solver: &AnswersSolver<'_, '_, Ans>,
             ty: &mut Type,
-            in_scope: &mut Vec<Quantified>,
+            scope: &TParamScope,
             in_operand: bool,
         ) -> bool {
             let mut changed = false;
@@ -325,7 +325,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                         if !q.take_finalization_marker() {
                             return false;
                         }
-                        if in_scope.contains(q.as_ref()) {
+                        if scope.declares(q) {
                             return true;
                         }
                         *ty = q.as_gradual_type(solver);
@@ -335,7 +335,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                 }
             }
             let in_operand = in_operand || matches!(ty, Type::TypeLookupApplication(_));
-            ty.recurse_with_type_parameter_scopes_mut(in_scope, &mut |child, scope| {
+            ty.recurse_with_type_parameter_scopes_mut(scope, &mut |child, scope| {
                 changed |= visit(solver, child, scope, in_operand);
             });
             if changed {
@@ -343,7 +343,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
             }
             changed
         }
-        visit(self, ty, &mut Vec::new(), false);
+        visit(self, ty, &TParamScope::empty(), false);
     }
 
     fn canonicalize_lookup_container(&self, ty: &mut Type) {
