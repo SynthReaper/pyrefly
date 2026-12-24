@@ -3351,6 +3351,30 @@ def from_target(t: Target) -> Target:
 );
 
 testcase!(
+    test_methods_of_typed_dict_with_generic_base,
+    r#"
+from typing import TypedDict, assert_type
+
+class Base[T](TypedDict, total=False):
+    foo: T
+class Middle[S](Base[list[S]]): ...
+class Leaf(Middle[int]): ...
+class Sub(Base[str]): ...
+
+def f(x: Sub, y: Leaf) -> None:
+    Sub(foo="a")
+    Sub(foo=1)  # E: `Literal[1]` is not assignable to parameter `foo` with type `str`
+    assert_type(x.get("foo"), str | None)
+    assert_type(x.get("foo", 1), str | int)
+    assert_type(x.setdefault("foo", "a"), str)
+    assert_type(x.pop("foo"), str)
+    x.update(foo="a")
+    x.update([("foo", "a")])
+    assert_type(y.get("foo"), list[int] | None)
+"#,
+);
+
+testcase!(
     test_typed_dict_unpacking_anonymous_typed_dict,
     r#"
 from typing import NotRequired, TypedDict

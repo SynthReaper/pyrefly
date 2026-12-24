@@ -1108,21 +1108,26 @@ impl ClassField {
         }
     }
 
-    /// The declared type and qualifiers of this field, if it is annotated like a TypedDict field.
+    /// The type and qualifiers of this field, if it is annotated like a TypedDict field.
+    ///
+    /// The type comes from the field and not from its annotation, because only the former is
+    /// specialized when the field is inherited from a generic TypedDict.
     fn typed_dict_annotation(&self) -> Option<(&Type, &[Qualifier])> {
         match &self.0 {
             ClassFieldInner::ClassAttribute {
+                ty,
                 annotation:
                     Some(Annotation {
-                        ty: Some(ty),
+                        ty: Some(_),
                         qualifiers,
                     }),
                 ..
             }
             | ClassFieldInner::InstanceAttribute {
+                ty,
                 annotation:
                     Some(Annotation {
-                        ty: Some(ty),
+                        ty: Some(_),
                         qualifiers,
                     }),
                 ..
