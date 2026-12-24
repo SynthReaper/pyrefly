@@ -31,7 +31,6 @@ use pyrefly_config::config::ConfigFile;
 use pyrefly_config::finder::ConfigFinder;
 use pyrefly_python::module_name::ModuleName;
 use pyrefly_python::module_path::ModulePath;
-use pyrefly_python::sys_info::SysInfo;
 use pyrefly_util::arc_id::ArcId;
 use pyrefly_util::demand_tree::DemandCollector;
 use pyrefly_util::demand_tree::DemandEdge;
@@ -45,12 +44,15 @@ struct LazinessTest {
     files: Vec<(String, String)>,
     /// Which module(s) to check
     check_targets: Vec<String>,
+    /// The contents of the configuration file, if the test has one.
+    config: Option<String>,
 }
 
 /// Parse a laziness test from markdown content.
 fn parse_test(content: &str) -> LazinessTest {
     let mut files: Vec<(String, String)> = Vec::new();
     let mut check_targets: Vec<String> = Vec::new();
+    let mut config = None;
 
     let lines: Vec<&str> = content.lines().collect();
     let mut i = 0;
@@ -77,6 +79,18 @@ fn parse_test(content: &str) -> LazinessTest {
             }
         }
 
+        // Look for the configuration file: `pyrefly.toml`:
+        if line == "`pyrefly.toml`:" && lines.get(i + 1) == Some(&"```toml") {
+            i += 2;
+            let mut toml = String::new();
+            while i < lines.len() && lines[i] != "```" {
+                toml.push_str(lines[i]);
+                toml.push('\n');
+                i += 1;
+            }
+            config = Some(toml);
+        }
+
         // Look for check target: ## Check `module_name.py`
         if line.starts_with("## Check ") {
             let target = line
@@ -94,6 +108,7 @@ fn parse_test(content: &str) -> LazinessTest {
     LazinessTest {
         files,
         check_targets,
+        config,
     }
 }
 
@@ -103,9 +118,13 @@ fn run_test(test: &LazinessTest) -> String {
 
     let module_names: Vec<&str> = test.files.iter().map(|(n, _)| n.as_str()).collect();
 
-    let mut config = ConfigFile::default();
+    let mut config = match &test.config {
+        Some(toml) => ConfigFile::parse_config(toml).expect("the test's configuration parses"),
+        None => ConfigFile::default(),
+    };
     config.python_environment.set_empty_to_default();
-    let mut sourcedb = MapDatabase::new(config.get_sys_info());
+    let sys_info = config.get_sys_info();
+    let mut sourcedb = MapDatabase::new(sys_info.dupe());
     for name in &module_names {
         sourcedb.insert(
             ModuleName::from_str(name),
@@ -142,7 +161,7 @@ fn run_test(test: &LazinessTest) -> String {
             Handle::new(
                 ModuleName::from_str(name),
                 ModulePath::memory(PathBuf::from(name.as_str())),
-                SysInfo::default(),
+                sys_info.dupe(),
             )
         })
         .collect();
