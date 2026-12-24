@@ -7399,7 +7399,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                 );
             }
         }
-        let resolve_export = || {
+        let emit_deprecated = || {
             if let Some(range) = x.check_deprecated
                 && let Some(deprecation) = self.exports.get_deprecated(m, name)
             {
@@ -7411,12 +7411,22 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                 }
                 error_builder.emit();
             }
+        };
+        let resolve_export = || {
+            emit_deprecated();
             self.get_from_export(LookupModule::Import(m), &KeyExport(name.clone()))
                 .clone()
         };
         let Some(fallback) = &x.fallback else {
-            // Pre-verified existence: fast path.
-            return resolve_export();
+            // Pre-verified at bind time; during incremental recomputation, the target module can
+            // drop a star-imported export before this dependent module is re-bound in the next
+            // epoch. Returning `Any` avoids panicking while the invalidated module awaits rebuild.
+            let Some(ty) = self.get_from_module(LookupModule::Import(m), &KeyExport(name.clone()))
+            else {
+                return self.heap.mk_any_implicit();
+            };
+            emit_deprecated();
+            return ty.clone();
         };
         let is_self_import = m == self.module().name();
         // Cross-module imports check the export first; self-imports

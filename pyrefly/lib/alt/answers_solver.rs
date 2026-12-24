@@ -4103,7 +4103,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         panic!("Recursion depth limit exceeded - stack overflow prevented");
     }
 
-    fn get_from_module<K: Solve<Ans> + Exported>(
+    pub(crate) fn get_from_module<K: Solve<Ans> + Exported>(
         &self,
         module: LookupModule,
         k: &K,
