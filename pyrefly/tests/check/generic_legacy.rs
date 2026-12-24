@@ -923,6 +923,29 @@ assert_type(f(0), int)
 );
 
 testcase!(
+    test_function_legacy_typevar_dotted_name_after_assert,
+    TestEnv::one(
+        "lib",
+        r#"
+from typing import TypeVar
+T = TypeVar("T")
+enabled: bool = True
+"#,
+    ),
+    r#"
+import lib
+from typing import assert_type
+
+assert lib.enabled
+
+def identity(x: lib.T) -> lib.T:
+    return x
+
+assert_type(identity("x"), str)
+"#,
+);
+
+testcase!(
     test_class_legacy_typevar_dotted_name,
     env_exported_type_var(),
     r#"
