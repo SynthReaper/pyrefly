@@ -988,7 +988,7 @@ class Box[N: IntVar](Generic[N]): ...
     assert_eq!(param.kind(), QuantifiedKind::TypeVar);
     let other_int_var = get_class("IntVar", &handle("other"), &reader);
     assert!(matches!(
-        param.restriction(&type_env),
+        &*param.restriction(&type_env),
         Restriction::Bound(Type::ClassType(cls)) if *cls.class_object() == other_int_var
     ));
 }
@@ -1020,7 +1020,7 @@ class Box[Shape: IntTuple](Generic[Shape]): ...
     assert_eq!(param.kind(), QuantifiedKind::TypeVar);
     assert!(
         matches!(
-            param.restriction(&type_env),
+            &*param.restriction(&type_env),
             Restriction::Bound(Type::IntTuple(shape)) if shape.is_shapeless()
         ),
         "the shape_extensions.IntTuple bound should retain shape provenance"
@@ -1056,7 +1056,7 @@ class Box[Shape: IntTuple](Generic[Shape]): ...
     let lookalike_int_tuple = get_class("IntTuple", &handle("lookalike"), &reader);
     assert!(
         matches!(
-            ordinary_param.restriction(&type_env),
+            &*ordinary_param.restriction(&type_env),
             Restriction::Bound(Type::ClassType(bound_cls))
                 if *bound_cls.class_object() == lookalike_int_tuple
         ),

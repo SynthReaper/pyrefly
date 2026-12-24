@@ -443,7 +443,7 @@ impl<Ans: LookupAnswer> AnswersSolver<'_, '_, Ans> {
                     }
                     _ => false,
                 };
-                match q.restriction(self) {
+                match &*q.restriction(self) {
                     Restriction::Bound(bound) => absorbs_bound(bound),
                     Restriction::Constraints(bounds) => {
                         !bounds.is_empty() && bounds.iter().all(absorbs_bound)

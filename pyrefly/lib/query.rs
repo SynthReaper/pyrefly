@@ -259,11 +259,11 @@ fn is_static_method(ty: &Type) -> bool {
     }
 }
 
-fn bound_of_type_var<'a>(env: &'a dyn TypeEnv, ty: &'a Type) -> Option<&'a Type> {
+fn bound_of_type_var(env: &dyn TypeEnv, ty: &Type) -> Option<Type> {
     match ty {
         Type::Quantified(q) | Type::QuantifiedValue(q)
             if q.is_type_var()
-                && let Restriction::Bound(bound) = q.restriction(env) =>
+                && let Restriction::Bound(bound) = q.restriction(env).into_owned() =>
         {
             Some(bound)
         }
@@ -301,7 +301,7 @@ fn type_to_string(env: &dyn TypeEnv, ty: &Type) -> String {
         format!(
             "Variable[{} (bound to {})]",
             ctx.display(ty),
-            type_to_string(env, bound)
+            type_to_string(env, &bound)
         )
     } else if let Some((qname, bound)) = bound_of_type_var_decl(env, ty) {
         // pyre1 compatibility: return bound for type variable
@@ -806,7 +806,7 @@ impl<'a> CalleesWithLocation<'a> {
             Type::Literal(lit) if let Lit::Bool(_) = lit.value => {
                 vec![(String::from("builtins.bool"), false)]
             }
-            Type::Quantified(q) => match q.restriction(env) {
+            Type::Quantified(q) => match &*q.restriction(env) {
                 // for explicit bound - use name of the type used as bound
                 Restriction::Bound(b) => self.class_info_from_bound_obj(env, b),
                 // no bound - use name of the type variable (not very useful but not worse than status quo)
@@ -955,15 +955,17 @@ impl<'a> CalleesWithLocation<'a> {
                     .class_object(),
             ),
             Type::SelfType(c) | Type::ClassType(c) => self.find_init_or_new(c.class_object()),
-            Type::Quantified(q) => match q.restriction(&self.transaction.type_env(&self.handle)) {
-                Restriction::Bound(bound) => self.init_or_new_from_type(bound, callee_range),
-                Restriction::Constraints(tys) => self.init_or_new_from_union(tys, callee_range),
-                Restriction::ShapeExtension(extension) => self.init_or_new_from_union(
-                    &extension.upper_bound_members(&self.transaction.get_stdlib(&self.handle)),
-                    callee_range,
-                ),
-                Restriction::Unrestricted => vec![],
-            },
+            Type::Quantified(q) => {
+                match &*q.restriction(&self.transaction.type_env(&self.handle)) {
+                    Restriction::Bound(bound) => self.init_or_new_from_type(bound, callee_range),
+                    Restriction::Constraints(tys) => self.init_or_new_from_union(tys, callee_range),
+                    Restriction::ShapeExtension(extension) => self.init_or_new_from_union(
+                        &extension.upper_bound_members(&self.transaction.get_stdlib(&self.handle)),
+                        callee_range,
+                    ),
+                    Restriction::Unrestricted => vec![],
+                }
+            }
             Type::Union(u) => self.init_or_new_from_union(&u.members, callee_range),
             Type::Intersect(intersection) => {
                 let (_members, fallback) = &**intersection;
@@ -997,22 +999,24 @@ impl<'a> CalleesWithLocation<'a> {
         call_arguments: Option<&Arguments>,
     ) -> Vec<Callee> {
         match ty {
-            Type::Quantified(q) => match q.restriction(&self.transaction.type_env(&self.handle)) {
-                Restriction::Bound(b) => {
-                    self.callee_from_type(b, call_target, callee_range, call_arguments)
+            Type::Quantified(q) => {
+                match &*q.restriction(&self.transaction.type_env(&self.handle)) {
+                    Restriction::Bound(b) => {
+                        self.callee_from_type(b, call_target, callee_range, call_arguments)
+                    }
+                    Restriction::ShapeExtension(extension) => extension
+                        .upper_bound_members(&self.transaction.get_stdlib(&self.handle))
+                        .iter()
+                        .flat_map(|ty| {
+                            self.callee_from_type(ty, call_target, callee_range, call_arguments)
+                        })
+                        .collect(),
+                    Restriction::Constraints(tys) => {
+                        self.callees_from_union(tys, call_target, callee_range, call_arguments)
+                    }
+                    Restriction::Unrestricted => vec![],
                 }
-                Restriction::ShapeExtension(extension) => extension
-                    .upper_bound_members(&self.transaction.get_stdlib(&self.handle))
-                    .iter()
-                    .flat_map(|ty| {
-                        self.callee_from_type(ty, call_target, callee_range, call_arguments)
-                    })
-                    .collect(),
-                Restriction::Constraints(tys) => {
-                    self.callees_from_union(tys, call_target, callee_range, call_arguments)
-                }
-                Restriction::Unrestricted => vec![],
-            },
+            }
             Type::Never(_) | Type::None => vec![],
             Type::Union(u) => {
                 self.callees_from_union(&u.members, call_target, callee_range, call_arguments)

@@ -3745,14 +3745,14 @@ impl TypeEnv for TransactionTypeEnv<'_> {
         }
     }
 
-    fn class_tparams<'b>(&'b self, cls: &'b Class) -> &'b TParams {
+    fn class_tparams<'b>(&'b self, cls: &'b Class) -> &'b Arc<TParams> {
         if !cls.has_tparams(self) {
-            return TParams::empty_ref();
+            return TParams::empty_arc();
         }
         // There is no answer only if the class's module was rebuilt without this class, in which
         // case the solver also treats the class as having no type parameters.
         self.lookup_in_declaring_module(cls.module_key(), &KeyTParams(cls.index()))
-            .map_or(TParams::empty_ref(), |tparams| &**tparams)
+            .unwrap_or(TParams::empty_arc())
     }
 
     fn declared_restriction<'b>(&'b self, decl: &'b TParamDecl) -> &'b Restriction {

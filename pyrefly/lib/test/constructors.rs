@@ -2717,3 +2717,27 @@ Foo(untyped(1))
 Foo(x=untyped(1))
     "#,
 );
+
+// `__new__` is a static method, so a class and its instances all have the same function as their
+// `__new__`, whatever their type arguments are, and it takes any specialization of the class.
+testcase!(
+    test_new_takes_any_specialization,
+    r#"
+from typing import assert_type
+class Foo[T]:
+    x: T
+class Bar(Foo[bytes]): ...
+class Baz: ...
+def f(cond: bool, a: Foo[int], b: Foo[str], c: dict[str, int]):
+    assert_type(a.__new__(Foo[int]), Foo[int])
+    assert_type(a.__new__(Foo[str]), Foo[str])
+    assert_type(a.__new__(Bar), Bar)
+    assert_type(Foo.__new__(Foo[str]), Foo[str])
+    a.__new__(Baz)  # E: `Baz` is not assignable to upper bound `Foo[Unknown]`
+    new = a.__new__ if cond else b.__new__
+    assert_type(new(Foo[int]), Foo[int])
+    assert_type(new(Foo[str]), Foo[str])
+    assert_type(c.__new__(dict[int, str]), dict[int, str])
+    c.__new__(list)  # E: is not assignable to upper bound `dict[Unknown, Unknown]`
+"#,
+);

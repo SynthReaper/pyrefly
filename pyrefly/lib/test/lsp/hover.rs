@@ -6652,3 +6652,37 @@ class Foo:
         report.trim(),
     );
 }
+
+/// The bound of the `cls` that `__new__` takes is read from its class, so hover also shows it when
+/// the module that defines the class has evicted its answers.
+#[test]
+fn hover_on_new_of_class_with_evicted_answers() {
+    let mut env = TestEnv::new();
+    let main_code = "from lib import Foo\nnew = Foo.__new__\n";
+    env.add_with_path("main", "main.py", main_code);
+    env.add_with_path("lib", "lib.py", "class Foo[T, **P]: ...\n");
+    let handle = |name: &str| {
+        Handle::new(
+            ModuleName::from_str(name),
+            ModulePath::memory(PathBuf::from(format!("{name}.py"))),
+            env.sys_info(),
+        )
+    };
+    let (main, lib) = (handle("main"), handle("lib"));
+    let state = State::new(env.config_finder(), TEST_THREAD_COUNT);
+    let mut transaction = state.new_transaction(Require::Exports, None);
+    transaction.set_memory(env.get_memory());
+    transaction.run(slice::from_ref(&lib), Require::Errors, None);
+    transaction.run(slice::from_ref(&main), Require::Everything, None);
+    assert!(transaction.get_answers(&lib).is_none());
+    let position = TextSize::try_from(main_code.find("new =").unwrap()).unwrap();
+    let hover = get_hover(&transaction, &main, position, false).unwrap();
+    let Contents::MarkupContent(markup) = hover.contents else {
+        panic!("expected markdown hover");
+    };
+    assert!(
+        markup.value.contains("Foo[Unknown, ...]"),
+        "{}",
+        markup.value
+    );
+}

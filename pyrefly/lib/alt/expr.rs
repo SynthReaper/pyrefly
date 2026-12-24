@@ -3783,7 +3783,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
     }
 
     fn is_restricted_to_enum_class_def_type(&self, quantified: &Quantified) -> bool {
-        match quantified.restriction(self) {
+        match &*quantified.restriction(self) {
             Restriction::Unrestricted => false,
             Restriction::Bound(bound) => self.is_enum_class_type(bound),
             Restriction::Constraints(constraints) => {
@@ -4551,7 +4551,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                     aliases,
                 ),
                 Type::Quantified(ref q) if q.is_type_var() && q.restriction(self).is_restricted() => {
-                    match q.restriction(self) {
+                    match &*q.restriction(self) {
                         Restriction::Bound(bound) => self
                             .subscript_infer_for_type_with_key_present_inner(
                                 SubscriptTarget {

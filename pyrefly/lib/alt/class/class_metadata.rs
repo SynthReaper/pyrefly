@@ -1710,7 +1710,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                             && let Some(quantified) = quantified
                             && quantified.is_type_var()
                             && matches!(
-                                quantified.restriction(self),
+                                &*quantified.restriction(self),
                                 Restriction::Unrestricted
                             )
                             && let Some(tparam) = forall.tparams.as_vec().first()

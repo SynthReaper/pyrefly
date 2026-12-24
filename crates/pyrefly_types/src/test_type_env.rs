@@ -157,7 +157,7 @@ pub struct TestTypeEnv {
 /// hold for it, and its type parameters.
 struct ClassRow {
     def: ClassDef,
-    tparams: TParams,
+    tparams: Arc<TParams>,
 }
 
 /// What identifies a class definition in a `TestTypeEnv`: its module, its name and range, and its
@@ -192,7 +192,7 @@ impl TestTypeEnv {
             &|module, name| {
                 let cls = env.stdlib_class(module, name);
                 let tparams = env.class_tparams(&cls);
-                let tparams = (!tparams.is_empty()).then(|| Arc::new(tparams.clone()));
+                let tparams = (!tparams.is_empty()).then(|| tparams.dupe());
                 Some((cls, tparams))
             },
             &|_, _| None,
@@ -449,7 +449,10 @@ impl TestTypeEnv {
             false,
         );
         let cls = Class::new(module_key, index, def.known());
-        let row = self.rows.push(ClassRow { def, tparams });
+        let row = self.rows.push(ClassRow {
+            def,
+            tparams: Arc::new(tparams),
+        });
         self.row_indices
             .borrow_mut()
             .insert((key.module, index), row);
@@ -558,7 +561,7 @@ impl TypeEnv for TestTypeEnv {
         &self.row(cls).def
     }
 
-    fn class_tparams<'a>(&'a self, cls: &'a Class) -> &'a TParams {
+    fn class_tparams<'a>(&'a self, cls: &'a Class) -> &'a Arc<TParams> {
         &self.row(cls).tparams
     }
 
@@ -610,6 +613,7 @@ mod tests {
     use crate::class::ClassKind;
     use crate::heap::TypeHeap;
     use crate::known_class::KnownClass;
+    use crate::simplify::unions;
 
     #[test]
     fn test_classes_are_distinct() {
@@ -746,7 +750,7 @@ mod tests {
             Restriction::Bound(int.clone()),
             Some(int.clone()),
         );
-        assert_eq!(t.restriction(&env), &Restriction::Bound(int.clone()));
+        assert_eq!(*t.restriction(&env), Restriction::Bound(int.clone()));
         assert_eq!(t.default(&env), Some(&int));
 
         let u = env.type_param(
@@ -755,27 +759,64 @@ mod tests {
             Restriction::Unrestricted,
             None,
         );
-        assert_eq!(u.restriction(&env), &Restriction::Unrestricted);
+        assert_eq!(*u.restriction(&env), Restriction::Unrestricted);
         assert_eq!(u.default(&env), None);
     }
 
-    /// Every specialization of a class shares one receiver identity, and each receiver keeps the
-    /// bound it was created with.
+    /// The bound of a receiver is its class applied to gradual arguments. The class is equal to the
+    /// one that types name, also if it is a known class.
     #[test]
-    fn test_receiver_identity_ignores_its_bound() {
+    fn test_receiver_bounds() {
         let env = TestTypeEnv::new();
-        let identity = QuantifiedIdentity::new(
-            test_module_key("foo"),
-            AnchorIndex::first(QuantifiedAnchor::None),
-            QuantifiedOrigin::SelfOf,
+        let receiver = |module, anchor, origin| {
+            Quantified::type_var(
+                Name::new_static("Self"),
+                QuantifiedIdentity::new(module, AnchorIndex::first(anchor), origin),
+                PreInferenceVariance::Undefined,
+            )
+        };
+        let gradual = Type::any_implicit;
+        let dict = env.stdlib().dict(gradual(), gradual());
+        let int = env.stdlib().int().clone();
+        let foo = env.generic_class(
+            "foo",
+            "Foo",
+            TParams::new(
+                ["T", "U"]
+                    .map(|name| {
+                        let kind = QuantifiedKind::TypeVar;
+                        env.type_param(name, kind, Restriction::Unrestricted, None)
+                    })
+                    .to_vec(),
+            ),
         );
-        let int = env.stdlib().int().clone().to_type();
-        let str = env.stdlib().str().clone().to_type();
-        let x = Quantified::receiver(identity.clone(), Name::new_static("Self"), int.clone());
-        let y = Quantified::receiver(identity, Name::new_static("Self"), str.clone());
-        assert_eq!(x, y);
-        assert_eq!(x.restriction(&env), &Restriction::Bound(int));
-        assert_eq!(y.restriction(&env), &Restriction::Bound(str));
+        let targs = TArgs::new(env.class_tparams(&foo).dupe(), vec![gradual(), gradual()]);
+        for instance in [dict, int, ClassType::new(foo, targs)] {
+            let class = *instance.class_object();
+            let instance = instance.to_type();
+            for origin in [
+                QuantifiedOrigin::SelfOf,
+                QuantifiedOrigin::UnboundMethodSelf,
+            ] {
+                let anchor = QuantifiedAnchor::Class(class.index());
+                assert_eq!(
+                    *receiver(class.module_key(), anchor, origin).restriction(&env),
+                    Restriction::Bound(instance.clone())
+                );
+            }
+            let method = env.define_function(class.qname(&env).clone(), Some(class));
+            let anchor = QuantifiedAnchor::Function(method.def_index());
+            let both = vec![Type::type_of(instance.clone()), instance];
+            assert_eq!(
+                *receiver(
+                    method.module_key(),
+                    anchor,
+                    QuantifiedOrigin::MethodReceiver
+                )
+                .restriction(&env),
+                Restriction::Bound(unions(both, &env, &TypeHeap::new()))
+            );
+        }
     }
 
     #[test]

@@ -6,6 +6,7 @@
  */
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use dupe::Clone_;
 use dupe::Copy_;
@@ -77,7 +78,7 @@ impl<Ans: LookupAnswer> TypeEnv for TypeOrder<'_, Ans> {
         self.0.class_def(cls)
     }
 
-    fn class_tparams<'a>(&'a self, cls: &'a Class) -> &'a TParams {
+    fn class_tparams<'a>(&'a self, cls: &'a Class) -> &'a Arc<TParams> {
         self.0.class_tparams(cls)
     }
 

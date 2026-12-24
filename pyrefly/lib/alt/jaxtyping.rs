@@ -411,7 +411,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                     .filter(|(_, (param, arg))| {
                         param.kind() == QuantifiedKind::TypeVar
                             && matches!(
-                                param.restriction(self),
+                                &*param.restriction(self),
                                 Restriction::Bound(Type::IntTuple(_))
                             )
                             && (matches!(arg, Type::Any(AnyStyle::Explicit | AnyStyle::Implicit))

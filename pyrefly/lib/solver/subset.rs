@@ -581,16 +581,16 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
                                     && me.type_order.is_protocol(want_class.class_object())
                                 {
                                     // Bounds supply guarantees, not substitutions for rigid inputs.
-                                    let contract: &Type = match got {
+                                    let contract = match got {
                                         Type::Quantified(q) => {
-                                            match q.restriction(&me.type_order) {
+                                            match q.restriction(&me.type_order).into_owned() {
                                                 Restriction::Bound(bound) => bound,
                                                 _ => return Err(SubsetError::Other),
                                             }
                                         }
-                                        _ => got,
+                                        _ => got.clone(),
                                     };
-                                    for contract in contract.clone().into_unions() {
+                                    for contract in contract.into_unions() {
                                         // Object defaults on representatives do not belong to
                                         // every protocol implementation or materialization of Any.
                                         let promised =
@@ -2806,7 +2806,7 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
             // But given (T@Quantified(bounds = ...), T | Something), we need to split the union.
             // Therefore try these quantified cases, but only pick them if they work.
             (Type::Quantified(q), u)
-                if let Restriction::Bound(bound) = q.restriction(&type_order)
+                if let Restriction::Bound(bound) = &*q.restriction(&type_order)
                     // A bare inference variable can preserve the quantified type itself. Expanding
                     // it to its bound here would make inference depend on which argument is checked
                     // first (https://github.com/pyrefly-org/pyrefly/issues/4187).
@@ -2820,7 +2820,7 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
                 Ok(())
             }
             (Type::Quantified(q), u)
-                if let Restriction::ShapeExtension(extension) = q.restriction(&type_order)
+                if let Restriction::ShapeExtension(extension) = &*q.restriction(&type_order)
                     && self
                         .with_snapshot(&u.collect_maybe_placeholder_vars(), |me| {
                             me.is_subset_eq(
@@ -2833,7 +2833,7 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
                 Ok(())
             }
             (Type::Quantified(q), u)
-                if let Restriction::Constraints(constraints) = q.restriction(&type_order)
+                if let Restriction::Constraints(constraints) = &*q.restriction(&type_order)
                     && self
                         .with_snapshot(&u.collect_maybe_placeholder_vars(), |me| {
                             all(constraints.iter(), |constraint| {
@@ -3619,7 +3619,7 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
             }
             (Type::Type(inner), want @ Type::ClassType(_))
                 if let Type::Quantified(q) = &**inner
-                    && let Restriction::Bound(bound) = q.restriction(&type_order)
+                    && let Restriction::Bound(bound) = &*q.restriction(&type_order)
                     && self
                         .with_snapshot(&want.collect_maybe_placeholder_vars(), |me| {
                             me.is_subset_eq(&Type::type_of(bound.clone()), want)
@@ -3630,7 +3630,7 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
             }
             (Type::Type(inner), want @ Type::ClassType(_))
                 if let Type::Quantified(q) = &**inner
-                    && let Restriction::Constraints(constraints) = q.restriction(&type_order)
+                    && let Restriction::Constraints(constraints) = &*q.restriction(&type_order)
                     && self
                         .with_snapshot(&want.collect_maybe_placeholder_vars(), |me| {
                             all(constraints.iter(), |constraint| {

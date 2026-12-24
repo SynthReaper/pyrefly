@@ -67,7 +67,7 @@ pub(crate) struct ShapeIntBoundSolution {
 /// Whether `q` is a `TypeVar` whose bound represents one entire shape.
 pub(crate) fn has_int_tuple_bound(q: &Quantified, env: &dyn TypeEnv) -> bool {
     q.kind() == QuantifiedKind::TypeVar
-        && matches!(q.restriction(env), Restriction::Bound(Type::IntTuple(_)))
+        && matches!(*q.restriction(env), Restriction::Bound(Type::IntTuple(_)))
 }
 
 /// Preserve the shape domain when an `IntTuple`-bounded variable has no precise solution.
@@ -82,7 +82,7 @@ pub(crate) fn quantified_gradual_type(q: &Quantified, env: &dyn TypeEnv) -> Type
 /// The gradual form of `q`, ignoring any default it declares.
 pub(crate) fn quantified_gradual_type_without_default(q: &Quantified, env: &dyn TypeEnv) -> Type {
     if q.kind() == QuantifiedKind::TypeVar
-        && let Restriction::Bound(bound @ Type::IntTuple(_)) = q.restriction(env)
+        && let Restriction::Bound(bound @ Type::IntTuple(_)) = &*q.restriction(env)
     {
         bound.clone()
     } else {
@@ -160,7 +160,7 @@ pub(crate) fn normalize_shape_tuple_bound_candidate(
     if quantified.kind() != QuantifiedKind::TypeVar {
         return None;
     }
-    match quantified.restriction(env) {
+    match &*quantified.restriction(env) {
         Restriction::Bound(Type::IntTuple(_)) => Some(candidate.clone()),
         Restriction::Bound(bound) if is_int_tuples_type(bound, env) => {
             Some(canonicalize_int_tuples_sequence(candidate, env, heap))
@@ -184,7 +184,7 @@ pub(crate) fn normalize_shape_int_bound_solution(
     if quantified.kind() != QuantifiedKind::TypeVar {
         return None;
     }
-    let Restriction::Bound(bound) = quantified.restriction(env) else {
+    let Restriction::Bound(bound) = &*quantified.restriction(env) else {
         return None;
     };
     let exact_int_bound = is_gradual_size(bound);

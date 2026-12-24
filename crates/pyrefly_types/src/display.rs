@@ -265,9 +265,13 @@ impl<'a> TypeDisplayContext<'a> {
     /// Record the names in `t`. `type_variables` is false in the declared default of a legacy type
     /// parameter, whose type variables are displayed as the type parameters they stand for, which
     /// need no name.
-    fn add_names(&mut self, t: &'a Type, type_variables: bool) {
+    fn add_names<'b>(&mut self, t: &'b Type, type_variables: bool)
+    where
+        'a: 'b,
+    {
         let env = self.env;
-        let mut bounds_and_defaults = Vec::new();
+        let mut restrictions = Vec::new();
+        let mut defaults = Vec::new();
         t.universe(&mut |t| {
             if let Type::DataFrame(schema) = t {
                 self.add_qname(schema.underlying.qname(env));
@@ -300,15 +304,14 @@ impl<'a> TypeDisplayContext<'a> {
             }
             // Type parameters are displayed with their bounds and defaults, which the type does
             // not contain.
-            let mut add_bounds_and_default = |q: &'a Quantified| {
+            let mut add_bounds_and_default = |q: &'b Quantified| {
                 if self.added_tparams.insert(q.identity().clone()) {
-                    bounds_and_defaults
-                        .extend(q.restriction(env).as_types().iter().map(|t| (t, true)));
+                    restrictions.push(q.restriction(env));
                     let legacy = matches!(
                         q.identity().origin,
                         QuantifiedOrigin::ScopedLegacy(_) | QuantifiedOrigin::InferredLegacy(_)
                     );
-                    bounds_and_defaults.extend(q.default(env).map(|t| (t, !legacy)));
+                    defaults.extend(q.default(env).map(|t| (t, !legacy)));
                 }
             };
             if let Type::Quantified(q) | Type::QuantifiedValue(q) = t {
@@ -329,7 +332,10 @@ impl<'a> TypeDisplayContext<'a> {
             }
         });
         // Each type parameter's bounds and default are added once, so this terminates.
-        for (t, type_variables) in bounds_and_defaults {
+        for t in restrictions.iter().flat_map(|x| x.as_types()) {
+            self.add_names(t, true);
+        }
+        for (t, type_variables) in defaults {
             self.add_names(t, type_variables);
         }
     }
@@ -455,7 +461,7 @@ impl<'a> TypeDisplayContext<'a> {
         if let Type::IntTuple(shape) = arg
             && !shape.is_shapeless()
             && matches!(
-                param.restriction(self.env),
+                &*param.restriction(self.env),
                 Restriction::Bound(Type::IntTuple(bound)) if bound.is_shapeless()
             )
         {
@@ -510,7 +516,7 @@ impl<'a> TypeDisplayContext<'a> {
             write!(f, "*")?;
         }
         write!(f, "{}", param.name)?;
-        match param.restriction(self.env) {
+        match &*param.restriction(self.env) {
             Restriction::Bound(ty) => write!(f, ": {}", self.display_internal(ty))?,
             Restriction::Constraints(tys) if !tys.is_empty() => {
                 write!(

@@ -3024,7 +3024,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                     self.as_attribute_base1(ty, acc)
                 }
             }
-            Type::Quantified(quantified) => match quantified.restriction(self) {
+            Type::Quantified(quantified) => match &*quantified.restriction(self) {
                 Restriction::Bound(ty) => {
                     let mut use_fallback = false;
                     if let Some(base) = self.as_attribute_base(ty.clone()) {
@@ -3197,7 +3197,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                     .clone();
                 acc.push(AttributeBase1::ClassObject(ClassBase::ClassType(metaclass)))
             }
-            Type::Quantified(quantified) => match quantified.restriction(self) {
+            Type::Quantified(quantified) => match &*quantified.restriction(self) {
                 Restriction::Bound(ty) => {
                     let mut use_fallback = false;
                     if let Some(base) = self.as_attribute_base(ty.clone()) {

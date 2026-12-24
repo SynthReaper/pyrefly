@@ -819,7 +819,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                 _ => {}
             })
         };
-        match param.restriction(self) {
+        match &*param.restriction(self) {
             Restriction::Unrestricted => {}
             Restriction::Bound(_) | Restriction::ShapeExtension(_) => {
                 self.check_type(
@@ -841,7 +841,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                 };
                 let is_valid = match arg {
                     Type::TypeVar(tv) => has_valid_constraints(tv.restriction(self)),
-                    Type::Quantified(q) => has_valid_constraints(q.restriction(self)),
+                    Type::Quantified(q) => has_valid_constraints(&q.restriction(self)),
                     _ => is_constraint(&arg_for_check()),
                 };
                 if !is_valid {

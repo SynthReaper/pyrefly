@@ -13,6 +13,7 @@ use std::hash::Hash;
 use std::mem;
 use std::slice;
 use std::sync::Arc;
+use std::sync::LazyLock;
 
 use dupe::Dupe;
 use parse_display::Display;
@@ -154,16 +155,15 @@ impl TParams {
     pub fn empty_ref() -> &'static Self {
         &EMPTY_TPARAMS
     }
+
+    pub fn empty_arc() -> &'static Arc<Self> {
+        static EMPTY: LazyLock<Arc<TParams>> = LazyLock::new(|| Arc::new(TParams::default()));
+        &EMPTY
+    }
 }
 
-/// Implement `VisitMut` for `Arc<TParams>` as a no-op.
-///
-/// This is not technically correct, because TParams can contain types inside
-/// the bounds on `Quantified`, but we only use `VisitMut` to eliminate `Var`s,
-/// and we do not need to eliminate vars on tparams.
-///
-/// Without making this simplifying assumption we would not be able to use `Arc`
-/// to share the `TParams`.
+/// A no-op, because `TParams` contain no types: a `TypeEnv` holds the bounds and defaults of
+/// type parameters.
 impl VisitMut<Type> for Arc<TParams> {
     fn recurse_mut(&mut self, _: &mut dyn FnMut(&mut Type)) {}
 }
@@ -3008,7 +3008,7 @@ impl Type {
         }
         if let Type::ClassType(cls) = self {
             for (tparam, targ) in cls.targs_mut().iter_paired_mut() {
-                match tparam.restriction(env) {
+                match &*tparam.restriction(env) {
                     Restriction::Bound(bound) => {
                         let original = targ.clone();
                         targ.materialize_mut(env);

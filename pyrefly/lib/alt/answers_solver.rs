@@ -2428,9 +2428,8 @@ impl<Ans: LookupAnswer> TypeEnv for AnswersSolver<'_, '_, Ans> {
 
     /// May solve the class's `KeyTParams` on demand, so no variable lock may be held across
     /// this call.
-    fn class_tparams<'a>(&'a self, cls: &'a Class) -> &'a TParams {
-        self.get_class_tparams(cls)
-            .map_or(TParams::empty_ref(), |tparams| &**tparams)
+    fn class_tparams<'a>(&'a self, cls: &'a Class) -> &'a Arc<TParams> {
+        self.get_class_tparams(cls).unwrap_or(TParams::empty_arc())
     }
 
     /// May solve the declaration's restriction on demand.

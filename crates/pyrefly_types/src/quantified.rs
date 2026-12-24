@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::convert::Infallible;
 use std::fmt;
@@ -49,6 +50,7 @@ use crate::type_var::FlagDomain;
 use crate::type_var::PreInferenceVariance;
 use crate::type_var::Restriction;
 use crate::type_var::RestrictionKind;
+use crate::types::TArgs;
 use crate::types::Type;
 
 /// A type parameter declaration: a PEP 695 type parameter, or the assignment of a legacy
@@ -126,15 +128,16 @@ pub enum QuantifiedOrigin {
     /// Synthetic quantified created by pyrefly rather than written in source, with no bound and
     /// no default.
     Synthetic,
-    /// The `Self` of `__new__` on an instance of the class that the anchor names. Its bound is the
-    /// instance's type, which the quantified stores, because it can be any specialization of the
-    /// class.
+    /// The `Self` of `__new__` on the class that the anchor names, bounded by the instances of the
+    /// class. `__new__` is a static method, so its `cls` can be any specialization of the class,
+    /// whichever one `__new__` is read from.
     SelfOf,
-    /// Self in an unbound instance method of the class that the anchor names, whose nominal bound,
-    /// which the quantified stores, supplies an inference fallback.
+    /// `Self` in an unbound instance method of the class that the anchor names, bounded by the
+    /// instances of the class. Its only difference from `SelfOf` is that a call whose receiver is
+    /// an implicit `Any` solves it to its bound rather than to `Any`.
     UnboundMethodSelf,
     /// An inferred receiver shared by an instance method and a classmethod wrapper, bounded by
-    /// the gradual instance and class object of the method's class, which the quantified stores.
+    /// the instances and the class object of the class that defines the method.
     MethodReceiver,
     /// A dimension or variadic shape declared by a shape declaration on a class or function.
     ShapeDeclaration {
@@ -150,14 +153,6 @@ pub enum QuantifiedOrigin {
 impl QuantifiedOrigin {
     pub fn synthetic() -> Self {
         Self::Synthetic
-    }
-
-    /// Whether the quantified is a receiver, whose bound it stores.
-    fn is_receiver(&self) -> bool {
-        matches!(
-            self,
-            Self::SelfOf | Self::UnboundMethodSelf | Self::MethodReceiver
-        )
     }
 }
 
@@ -304,10 +299,38 @@ impl QuantifiedIdentity {
             origin,
         }
     }
+
+    /// The bound of the receiver with this identity: its class applied to gradual arguments, which
+    /// accepts every specialization of the class. A `MethodReceiver` also accepts the class object.
+    fn receiver_bound<E: TypeEnv + ?Sized>(&self, env: &E) -> Restriction {
+        let class = match self.anchor.anchor {
+            QuantifiedAnchor::Class(id) => {
+                let known = Class::new(self.module, id, None).def(env).known();
+                Some(Class::new(self.module, id, known))
+            }
+            QuantifiedAnchor::Function(id) => env.func_def(&FuncDefId::new(self.module, id)).cls,
+            QuantifiedAnchor::None
+            | QuantifiedAnchor::TypeAlias(_)
+            | QuantifiedAnchor::LambdaParameter(_) => {
+                unreachable!("a receiver belongs to a class or to a method")
+            }
+        };
+        // There is no class only if the module was rebuilt without the method.
+        let Some(class) = class else {
+            return Restriction::Unrestricted;
+        };
+        let tparams = env.class_tparams(&class);
+        let targs = tparams.iter().map(|q| q.kind().empty_value()).collect();
+        let instance = ClassType::new(class, TArgs::new(tparams.dupe(), targs)).to_type();
+        Restriction::Bound(if self.origin == QuantifiedOrigin::MethodReceiver {
+            Type::union(vec![instance.clone(), Type::type_of(instance)])
+        } else {
+            instance
+        })
+    }
 }
 
-// These types are visit leaves. An origin can hold a type that determines a bound, which a visit
-// of the quantified does not reach, as it does not reach the bound.
+// These types are visit leaves: none of them holds a type.
 impl<To> Visit<To> for QuantifiedOrigin {
     const RECURSE_CONTAINS: bool = false;
     fn recurse<'a>(&'a self, _: &mut dyn FnMut(&'a To)) {}
@@ -340,11 +363,6 @@ pub struct Quantified {
     identity: QuantifiedIdentity,
     pub name: Name,
     pub kind: QuantifiedKind,
-    /// The bound of a receiver (`SelfOf`, `UnboundMethodSelf` or `MethodReceiver`). It is the type
-    /// of the receiver rather than something a declaration determines: it can be any
-    /// specialization of the receiver's class and can contain solver variables, so it is part of
-    /// this type, which visits it, but not of the identity. `None` for every other origin.
-    receiver_bound: Option<Box<Restriction>>,
     /// The *declared* variance of this type parameter, as specified by the user.
     /// For function type parameters, variance has no meaning.
     /// We store it here for convenience of our variance inference and checking
@@ -550,30 +568,11 @@ impl Quantified {
         kind: QuantifiedKind,
         variance: PreInferenceVariance,
     ) -> Self {
-        debug_assert!(
-            !identity.origin.is_receiver(),
-            "a receiver is created with its bound by `Quantified::receiver`"
-        );
         Quantified {
             identity,
             name,
             kind,
-            receiver_bound: None,
             variance,
-            owner: None,
-            needs_finalization: false,
-        }
-    }
-
-    /// A receiver type parameter (see `QuantifiedOrigin::is_receiver`), bounded by `bound`.
-    pub fn receiver(identity: QuantifiedIdentity, name: Name, bound: Type) -> Self {
-        debug_assert!(identity.origin.is_receiver());
-        Quantified {
-            identity,
-            name,
-            kind: QuantifiedKind::TypeVar,
-            receiver_bound: Some(Box::new(Restriction::Bound(bound))),
-            variance: PreInferenceVariance::Undefined,
             owner: None,
             needs_finalization: false,
         }
@@ -660,7 +659,7 @@ impl Quantified {
     ) -> impl Display + 'a {
         Fmt(move |f| {
             write!(f, "{}", self.display_name_with_prefix())?;
-            match self.restriction(env) {
+            match &*self.restriction(env) {
                 Restriction::Bound(t) => write!(f, ": {}", t.display_with(env))?,
                 Restriction::Constraints(ts) => {
                     write!(f, ": (")?;
@@ -686,9 +685,10 @@ impl Quantified {
         self.variance
     }
 
-    /// The bound or constraints of this type parameter.
-    pub fn restriction<'a, E: TypeEnv + ?Sized>(&'a self, env: &'a E) -> &'a Restriction {
-        match &self.identity.origin {
+    /// The bound or constraints of this type parameter. The bound of a receiver is built from its
+    /// class, and every other restriction is borrowed.
+    pub fn restriction<'a, E: TypeEnv + ?Sized>(&'a self, env: &'a E) -> Cow<'a, Restriction> {
+        Cow::Borrowed(match &self.identity.origin {
             QuantifiedOrigin::Pep695(decl)
             | QuantifiedOrigin::ScopedLegacy(decl)
             | QuantifiedOrigin::InferredLegacy(decl) => decl.restriction(env),
@@ -698,14 +698,13 @@ impl Quantified {
             QuantifiedOrigin::MapIntTuplesParameter => &MAPPER_BOUND,
             QuantifiedOrigin::SelfOf
             | QuantifiedOrigin::UnboundMethodSelf
-            | QuantifiedOrigin::MethodReceiver => self
-                .receiver_bound
-                .as_deref()
-                .expect("`Quantified::receiver` stores a receiver's bound"),
+            | QuantifiedOrigin::MethodReceiver => {
+                return Cow::Owned(self.identity.receiver_bound(env));
+            }
             QuantifiedOrigin::ShapeDeclaration { .. }
             | QuantifiedOrigin::Synthetic
             | QuantifiedOrigin::NormalizedMapIntTuplesParameter => &UNRESTRICTED,
-        }
+        })
     }
 
     /// The kind of this quantified's restriction, which needs no lookup.

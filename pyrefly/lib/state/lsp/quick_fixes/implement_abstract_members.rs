@@ -418,7 +418,7 @@ impl<'a> MemberRenderer<'a> {
                     self.text(", ");
                 }
                 self.text(&param.display_name_with_prefix().to_string());
-                match param.restriction(self.env) {
+                match &*param.restriction(self.env) {
                     Restriction::Bound(ty) => {
                         self.text(": ");
                         self.annotation(ty);

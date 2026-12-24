@@ -287,7 +287,7 @@ impl<'a, Ans: LookupAnswer> ArgsExpander<'a, Ans> {
             }
 
             // a constraind typevar argument is one of its constraints, so expand like a union ie try each constraint against overloads + union the matched returns
-            Type::Quantified(q) => match q.restriction(self.solver) {
+            Type::Quantified(q) => match &*q.restriction(self.solver) {
                 Restriction::Constraints(constraints) => constraints.clone(),
                 _ => Vec::new(),
             },

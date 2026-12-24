@@ -12,6 +12,7 @@
 //! - Simplification: Algebraic simplification of dimension expressions
 //! - Canonicalization: Normalization to unique canonical forms for comparison
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt;
@@ -184,27 +185,19 @@ pub fn is_gradual_size(ty: &Type) -> bool {
     matches!(ty, Type::Int(Int::Int))
 }
 
-/// Whether a type-variable restriction is bounded by exactly the gradual size `Int`.
-fn is_gradual_size_bound(restriction: &Restriction) -> bool {
-    matches!(restriction, Restriction::Bound(bound) if is_gradual_size(bound))
-}
-
-fn type_var_restriction<'a>(ty: &'a Type, env: &'a dyn TypeEnv) -> Option<&'a Restriction> {
+fn type_var_restriction<'a>(ty: &'a Type, env: &'a dyn TypeEnv) -> Option<Cow<'a, Restriction>> {
     let (kind, restriction) = match ty {
         Type::Quantified(q) => (q.kind(), q.restriction(env)),
-        Type::TypeVar(type_var) => (type_var.kind(), type_var.restriction(env)),
+        Type::TypeVar(type_var) => (type_var.kind(), Cow::Borrowed(type_var.restriction(env))),
         _ => return None,
     };
     (kind == QuantifiedKind::TypeVar).then_some(restriction)
 }
 
-fn type_var_bound<'a>(ty: &'a Type, env: &'a dyn TypeEnv) -> Option<&'a Type> {
-    match type_var_restriction(ty, env)? {
-        Restriction::Bound(bound) => Some(bound),
-        Restriction::Constraints(_)
-        | Restriction::ShapeExtension(_)
-        | Restriction::Unrestricted => None,
-    }
+/// Whether `ty` is an ordinary type variable with a bound that `is_bound` accepts.
+fn type_var_bound_is(ty: &Type, env: &dyn TypeEnv, is_bound: fn(&Type) -> bool) -> bool {
+    type_var_restriction(ty, env)
+        .is_some_and(|x| matches!(&*x, Restriction::Bound(bound) if is_bound(bound)))
 }
 
 /// Whether `ty` is an ordinary type variable whose bound is exactly the gradual size `Int`.
@@ -212,7 +205,7 @@ fn type_var_bound<'a>(ty: &'a Type, env: &'a dyn TypeEnv) -> Option<&'a Type> {
 /// Shape features currently support only this broad bound. Narrower or wider bounds remain on
 /// the ordinary type-variable path until their shape semantics are defined explicitly.
 pub fn is_gradual_size_bound_type_var(ty: &Type, env: &dyn TypeEnv) -> bool {
-    type_var_restriction(ty, env).is_some_and(is_gradual_size_bound)
+    type_var_bound_is(ty, env, is_gradual_size)
 }
 
 /// Whether `ty` is exactly the shape `Int | None` domain, in either order.
@@ -228,7 +221,7 @@ pub fn is_optional_int(ty: &Type) -> bool {
 
 /// Whether `ty` is an ordinary type variable whose resolved bound is exactly `Int | None`.
 pub fn is_optional_int_bound_type_var(ty: &Type, env: &dyn TypeEnv) -> bool {
-    type_var_bound(ty, env).is_some_and(is_optional_int)
+    type_var_bound_is(ty, env, is_optional_int)
 }
 
 pub fn int_type_is_provably_nonnegative(ty: &Type) -> bool {

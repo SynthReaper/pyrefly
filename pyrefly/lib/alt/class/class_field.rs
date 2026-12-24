@@ -57,6 +57,7 @@ use pyrefly_types::quantified::QuantifiedOrigin;
 use pyrefly_types::read_only::IsFinalVariableInitialized;
 use pyrefly_types::read_only::ReadOnlyReason;
 use pyrefly_types::simplify::unions;
+use pyrefly_types::type_var::PreInferenceVariance;
 use pyrefly_types::type_var::Restriction;
 use pyrefly_types::typed_dict::TypedDictField;
 use pyrefly_types::types::AnyStyle;
@@ -1572,7 +1573,7 @@ fn make_bound_method<Ans: LookupAnswer>(
         |meta: &FuncMetadata| !meta.flags.is_staticmethod && !meta.flags.is_classmethod;
     make_bound_method_helper(heap, instance.to_type(heap, solver), attr, &should_bind, solver).map(|mut method| {
         if let InstanceKind::TypeVar(q) = &instance.kind
-            && let Restriction::Constraints(constraints) = q.restriction(solver)
+            && let Restriction::Constraints(constraints) = &*q.restriction(solver)
         {
             let is_constraint = |ty: &Type| {
                 matches!(ty, Type::ClassType(cls) if cls.class_object() == instance.class && cls.targs() == instance.targs)
@@ -4025,21 +4026,16 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
     }
 
     /// Creates a Quantified for a class's "self" type.
-    fn get_self_quantified(
-        &self,
-        class: &Class,
-        instance_type: ClassType,
-        origin: QuantifiedOrigin,
-    ) -> Quantified {
+    fn get_self_quantified(&self, class: &Class, origin: QuantifiedOrigin) -> Quantified {
         let identity = QuantifiedIdentity::new(
             class.module_key(),
             AnchorIndex::first(QuantifiedAnchor::Class(class.index())),
             origin,
         );
-        Quantified::receiver(
-            identity,
+        Quantified::type_var(
             Name::new(format!("Self@{}", class.name(self))),
-            self.heap.mk_class_type(instance_type),
+            identity,
+            PreInferenceVariance::Undefined,
         )
     }
 
@@ -4145,9 +4141,9 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         // quantified to capture `cls`. Note that `__new__` is the only method that needs this
         // special case because it's not legal to use `Self` in other static methods.
         let self_quantified = if field_name == &dunder::NEW
-            && let InstanceKind::ClassType(cls) = &instance.kind
+            && let InstanceKind::ClassType(_) = &instance.kind
         {
-            Some(self.get_self_quantified(instance.class, (*cls).clone(), QuantifiedOrigin::SelfOf))
+            Some(self.get_self_quantified(instance.class, QuantifiedOrigin::SelfOf))
         } else {
             None
         };
@@ -4323,7 +4319,6 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         let self_quantified = needs_self_quantified.then(|| {
             self.get_self_quantified(
                 cls.class_object(),
-                cls.class_type().clone(),
                 if field_name == &dunder::NEW {
                     QuantifiedOrigin::SelfOf
                 } else {

@@ -9,6 +9,8 @@
 //!
 //! `lower_index_type` interprets the index types retained by annotation-driven stubs.
 
+use std::borrow::Cow;
+
 use crate::dimension::Int;
 use crate::dimension::ShapeError;
 use crate::dimension::ShapeMessage;
@@ -154,11 +156,11 @@ fn lower_integer_type(ty: &Type, env: &dyn TypeEnv) -> IntegerTypeLowering {
     }
     let restriction = match ty {
         Type::Quantified(q) => Some(q.restriction(env)),
-        Type::TypeVar(tv) => Some(tv.restriction(env)),
+        Type::TypeVar(tv) => Some(Cow::Borrowed(tv.restriction(env))),
         _ => None,
     };
     restriction.map_or(IntegerTypeLowering::Invalid, |x| {
-        lower_integer_restriction(x, env)
+        lower_integer_restriction(&x, env)
     })
 }
 
@@ -174,11 +176,11 @@ fn lower_slice_component(ty: &Type, env: &dyn TypeEnv) -> SliceComponent {
     }
     let restriction = match ty {
         Type::Quantified(q) => Some(q.restriction(env)),
-        Type::TypeVar(tv) => Some(tv.restriction(env)),
+        Type::TypeVar(tv) => Some(Cow::Borrowed(tv.restriction(env))),
         _ => None,
     };
     if let Some(restriction) = restriction {
-        return lower_slice_restriction(restriction, env);
+        return lower_slice_restriction(&restriction, env);
     }
     match lower_integer_type(ty, env) {
         IntegerTypeLowering::Precise(value) => SliceComponent::Precise(Some(value)),
@@ -424,12 +426,12 @@ fn lower_index_type_in_position(
         Type::TypeVar(tv)
             if tv.restriction_kind() == RestrictionKind::Index || tv.flag_domain(env).is_some() =>
         {
-            Some(tv.restriction(env))
+            Some(Cow::Borrowed(tv.restriction(env)))
         }
         _ => None,
     };
     if let Some(restriction) = shape_extension_restriction {
-        return lower_index_restriction(restriction, position, env);
+        return lower_index_restriction(&restriction, position, env);
     }
     match lower_integer_type(ty, env) {
         IntegerTypeLowering::Precise(_) => {
@@ -440,7 +442,7 @@ fn lower_index_type_in_position(
     }
     match ty {
         Type::Quantified(q) => {
-            return lower_index_restriction(q.restriction(env), position, env);
+            return lower_index_restriction(&q.restriction(env), position, env);
         }
         Type::TypeVar(tv) => return lower_index_restriction(tv.restriction(env), position, env),
         _ => {}

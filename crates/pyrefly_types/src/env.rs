@@ -7,6 +7,8 @@
 
 //! Access to the definition data that types refer to.
 
+use std::sync::Arc;
+
 use pyrefly_python::module_key::ModuleKey;
 use ruff_python_ast::name::Name;
 
@@ -66,7 +68,7 @@ pub trait TypeEnv {
     fn sentinel_name(&self, sentinel: &Sentinel) -> &Name;
 
     /// A class's type parameters, which are empty if the class is not generic.
-    fn class_tparams<'a>(&'a self, cls: &'a Class) -> &'a TParams;
+    fn class_tparams<'a>(&'a self, cls: &'a Class) -> &'a Arc<TParams>;
 
     /// The bound or constraints written by a type parameter declaration that writes one.
     fn declared_restriction<'a>(&'a self, decl: &'a TParamDecl) -> &'a Restriction;

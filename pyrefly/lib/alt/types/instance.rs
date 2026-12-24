@@ -12,6 +12,7 @@ use pyrefly_types::env::TypeEnv;
 use pyrefly_types::heap::TypeHeap;
 use pyrefly_types::literal::LitStyle;
 use pyrefly_types::quantified::Quantified;
+use pyrefly_types::quantified::QuantifiedOrigin;
 use pyrefly_types::simplify::intersect;
 use pyrefly_types::simplify::unions;
 use pyrefly_types::stdlib::Stdlib;
@@ -111,7 +112,12 @@ impl<'a> Instance<'a> {
             }
             InstanceKind::TypeVar(q) => {
                 let quantified_ty = q.clone().to_type(heap);
-                let ub = match q.restriction(env) {
+                // `__new__` is a static method, so the instance that it is read from does not
+                // narrow the `cls` that it takes.
+                if q.identity().origin == QuantifiedOrigin::SelfOf {
+                    return quantified_ty;
+                }
+                let ub = match &*q.restriction(env) {
                     Restriction::Unrestricted => return quantified_ty,
                     Restriction::Bound(b) => b.clone(),
                     Restriction::Constraints(cs) => unions(cs.clone(), env, heap),

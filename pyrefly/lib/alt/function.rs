@@ -53,6 +53,7 @@ use pyrefly_types::quantified::QuantifiedIdentity;
 use pyrefly_types::quantified::QuantifiedKind;
 use pyrefly_types::quantified::QuantifiedOrigin;
 use pyrefly_types::type_level_dsl::ParsedTypeShapeDslFunction;
+use pyrefly_types::type_var::PreInferenceVariance;
 use pyrefly_types::type_var::Restriction;
 use pyrefly_types::types::AnyStyle;
 use pyrefly_types::types::BoundMethod;
@@ -668,23 +669,17 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                 .next()
                 .is_some_and(|p| !p.is_variadic() && p.annotation().is_none())
         {
-            if let Some(cls) = &defining_cls {
+            if defining_cls.is_some() {
                 // An earlier alias can bind an instance while classmethod binds a class.
                 // Quantify the receiver so each call retains its own return type.
-                let mut instance = self.heap.mk_class_type(self.as_class_type_unchecked(cls));
-                // The bound accepts every specialization of the defining class.
-                instance.subst_mut_fn(&mut |q| {
-                    Some(Quantified::as_gradual_type_helper(q.kind(), None, self))
-                });
-                let class = self.heap.mk_type_of(instance.clone());
-                let receiver = Quantified::receiver(
+                let receiver = Quantified::type_var(
+                    Name::new_static("Receiver"),
                     QuantifiedIdentity::new(
                         self.module().key(),
                         AnchorIndex::first(QuantifiedAnchor::Function(def_index)),
                         QuantifiedOrigin::MethodReceiver,
                     ),
-                    Name::new_static("Receiver"),
-                    self.unions(vec![instance, class]),
+                    PreInferenceVariance::Undefined,
                 );
                 self_type = Some(self.heap.mk_quantified(receiver.clone()));
                 receiver_tparam = Some(receiver);
@@ -2131,7 +2126,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                 if matches!(
                     q.identity().origin,
                     QuantifiedOrigin::SelfOf | QuantifiedOrigin::UnboundMethodSelf
-                ) && let Restriction::Bound(bound) = q.restriction(self) =>
+                ) && let Restriction::Bound(bound) = &*q.restriction(self) =>
             {
                 Some(bound.clone())
             }
@@ -2467,7 +2462,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
 
             let is_q = |ty: &Type| matches!(ty, Type::Quantified(x) if **x == *q);
             if q.kind() == QuantifiedKind::TypeVar
-                && !matches!(q.restriction(self), Restriction::Constraints(_))
+                && !matches!(*q.restriction(self), Restriction::Constraints(_))
                 && signature_types().map(&occurrences).sum::<usize>() == 1
                 && signature_types().any(|ty| match ty {
                     Type::Union(union) => union.members.iter().any(is_q),

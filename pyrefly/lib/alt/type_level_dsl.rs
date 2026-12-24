@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::slice;
 use std::sync::Arc;
@@ -1309,10 +1310,10 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                 return call.result_domain(self) == Some(TypeShapeDslDomain::IntTuple);
             }
             Type::Quantified(q) if q.kind == QuantifiedKind::TypeVar => q.restriction(self),
-            Type::TypeVar(type_var) => type_var.restriction(self),
+            Type::TypeVar(type_var) => Cow::Borrowed(type_var.restriction(self)),
             _ => return false,
         };
-        match restriction {
+        match &*restriction {
             Restriction::Bound(bound) => matches!(bound, Type::IntTuple(_)),
             Restriction::Constraints(constraints) => {
                 !constraints.is_empty()
@@ -1333,10 +1334,10 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                 return call.result_domain(self) == Some(TypeShapeDslDomain::IntTuples);
             }
             Type::Quantified(q) if q.kind == QuantifiedKind::TypeVar => q.restriction(self),
-            Type::TypeVar(type_var) => type_var.restriction(self),
+            Type::TypeVar(type_var) => Cow::Borrowed(type_var.restriction(self)),
             _ => return false,
         };
-        match restriction {
+        match &*restriction {
             Restriction::Bound(bound) => is_int_tuples_type(bound, self),
             Restriction::Constraints(constraints) => {
                 !constraints.is_empty() && constraints.iter().all(|x| is_int_tuples_type(x, self))

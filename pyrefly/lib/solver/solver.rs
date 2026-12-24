@@ -610,10 +610,10 @@ fn effective_restriction<'a>(
     quantified: &'a Quantified,
     bound_override: &'a Option<Box<Restriction>>,
     env: &'a dyn TypeEnv,
-) -> &'a Restriction {
+) -> Cow<'a, Restriction> {
     bound_override
         .as_deref()
-        .unwrap_or_else(|| quantified.restriction(env))
+        .map_or_else(|| quantified.restriction(env), Cow::Borrowed)
 }
 
 /// The type that an unsolved quantified variable becomes: the gradual form of its parameter,
@@ -916,7 +916,7 @@ impl Solver {
                 bound_override,
                 ..
             } if bounds.is_empty() => {
-                match effective_restriction(quantified, bound_override, env) {
+                match &*effective_restriction(quantified, bound_override, env) {
                     Restriction::Bound(bound) => Some(bound.clone()),
                     _ => None,
                 }
@@ -1045,14 +1045,11 @@ impl Solver {
                 }
                 VariableNode::Root(variable, _) => match variable.as_ref() {
                     Variable::Quantified {
-                        quantified,
+                        quantified: _,
                         bounds,
                         bound_override,
                         ignore_default: _,
                     } => {
-                        pending.extend(
-                            Type::Quantified(Box::new(quantified.clone())).collect_all_vars(),
-                        );
                         pending.extend(
                             bounds
                                 .lower
@@ -1072,19 +1069,10 @@ impl Solver {
                             .chain(&bounds.upper)
                             .flat_map(Type::collect_all_vars),
                     ),
-                    // A receiver stores its bound, which can contain variables.
-                    Variable::Answer { ty, restricted, .. } => {
-                        pending.extend(ty.collect_all_vars());
-                        if let Some(restricted) = restricted {
-                            pending.extend(
-                                Type::Quantified(Box::new(restricted.param.clone()))
-                                    .collect_all_vars(),
-                            );
-                        }
-                    }
-                    Variable::PartialQuantified(quantified) => pending
-                        .extend(Type::Quantified(Box::new(quantified.clone())).collect_all_vars()),
-                    Variable::PartialContained(_) | Variable::Recursive => {}
+                    Variable::Answer { ty, .. } => pending.extend(ty.collect_all_vars()),
+                    Variable::PartialQuantified(_)
+                    | Variable::PartialContained(_)
+                    | Variable::Recursive => {}
                 },
             }
         }
@@ -1941,10 +1929,14 @@ impl Solver {
         if !bounds.lower.is_empty() || bounds.upper.is_empty() {
             return Ok(());
         }
-        let restriction = match effective_restriction(quantified, bound_override, &type_order) {
-            Restriction::Unrestricted | Restriction::ShapeExtension(_) => return Ok(()),
-            restriction => restriction.clone(),
-        };
+        let restriction =
+            effective_restriction(quantified, bound_override, &type_order).into_owned();
+        if matches!(
+            restriction,
+            Restriction::Unrestricted | Restriction::ShapeExtension(_)
+        ) {
+            return Ok(());
+        }
         let name = quantified.name().clone();
         let upper_bounds = bounds.upper.clone();
         drop(variable);
@@ -2331,7 +2323,7 @@ impl Solver {
             return constraints;
         };
         // The branch's own restriction has to accept the solved type.
-        match effective_restriction(quantified, bound_override, env) {
+        match &*effective_restriction(quantified, bound_override, env) {
             Restriction::Constraints(options) => {
                 constraints.push((solved_ty.clone(), unions(options.clone(), env, &self.heap)))
             }
@@ -2649,7 +2641,7 @@ impl Solver {
                         // replacing concrete evidence or an explicitly gradual answer.
                         if matches!(bound, Type::Any(AnyStyle::Implicit))
                             && q.identity().origin == QuantifiedOrigin::UnboundMethodSelf
-                            && let Restriction::Bound(fallback) = q.restriction(env)
+                            && let Restriction::Bound(fallback) = &*q.restriction(env)
                         {
                             bound = fallback.clone();
                         }
@@ -4543,7 +4535,7 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
         constraints: &[Type],
     ) -> Option<bool> {
         let type_order = self.type_order;
-        match q.restriction(&type_order) {
+        match &*q.restriction(&type_order) {
             // A bounded or unrestricted quantified must not be kept as the answer for a
             // constrained TypeVar. It can be specialized to a strict subtype of a constraint (for
             // example, `Literal[True]` for a quantified bounded by `bool`), but a function generic
@@ -4649,7 +4641,7 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
         bound_override: Option<&Restriction>,
     ) -> (Type, Option<TypeVarSpecializationError>) {
         let type_order = self.type_order;
-        let restriction = bound_override.unwrap_or_else(|| q.restriction(&type_order));
+        let restriction = bound_override.map_or_else(|| q.restriction(&type_order), Cow::Borrowed);
         let bound = restriction.as_type(&type_order, &self.solver.heap, q.kind());
         let t1_p = if let Some(normalized) =
             normalize_shape_tuple_bound_candidate(q, t1, &self.type_order, &self.solver.heap)
@@ -4682,7 +4674,7 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
                 t1_p
             }
         };
-        let (answer, error) = match restriction {
+        let (answer, error) = match &*restriction {
             Restriction::Constraints(constraints) => {
                 // For constrained TypeVars, promote to the matching constraint type.
                 if let Type::Quantified(q_t1) = t1
@@ -5019,7 +5011,7 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
                     Variable::PartialQuantified(q) => {
                         let name = q.name.clone();
                         let kind = q.kind();
-                        let restriction = q.restriction(&self.type_order).clone();
+                        let restriction = q.restriction(&self.type_order).into_owned();
                         let bound = q.upper_bound(&self.type_order, &self.solver.heap);
                         drop(v1_ref);
 
@@ -5240,7 +5232,7 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
                         if q.kind() == QuantifiedKind::ParamSpec
                             // For constraints, `Any` usually does not provide any information, so
                             // we drop it and pin to the first non-`Any` answer.
-                            || (matches!(q.restriction(&self.type_order), Restriction::Constraints(_)) && !answer.is_any())
+                            || (matches!(*q.restriction(&self.type_order), Restriction::Constraints(_)) && !answer.is_any())
                             || is_shape_extension_binding_source
                         {
                             // If the TypeVar has constraints, we write the answer immediately to
@@ -5480,47 +5472,6 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_type_vars_freezes_through_a_quantified_needing_finalization() {
-        let env = &TestTypeEnv::new();
-        let solver = Solver::new(SolverConfig {
-            tensor_shapes: true,
-            ..Default::default()
-        });
-        let uniques = UniqueFactory::new();
-        let range = TextRange::new(TextSize::new(1), TextSize::new(3));
-        let partial = solver.fresh_partial_contained(&uniques, range);
-        let answer = Var::new(&uniques);
-        // The partial var sits in the receiver's bound, which only a traversal of the stored
-        // answer reaches.
-        let ty = solver
-            .heap
-            .mk_quantified(receiver(Type::Var(partial)).with_needs_finalization());
-        solver
-            .variables
-            .lock()
-            .insert_fresh(answer, Variable::answer(ty));
-
-        let errors = solver.sanitize_type_vars(&Type::Var(answer), true, env);
-
-        assert!(
-            matches!(
-                errors.as_slice(),
-                [PinError::ImplicitPartialContained(error_range)] if *error_range == range
-            ),
-            "sanitizing must traverse into the stored answer and pin the partial var it holds"
-        );
-        let variables = solver.variables.lock();
-        assert!(matches!(
-            &*variables.get(answer),
-            Variable::Answer { frozen: true, .. }
-        ));
-        assert!(matches!(
-            &*variables.get(partial),
-            Variable::Answer { frozen: true, .. }
-        ));
-    }
-
-    #[test]
     fn finishing_takes_the_restriction_record_off_the_answer() {
         let solver = Solver::new(SolverConfig {
             class_decorator_behavior: ClassDecoratorBehavior::default(),
@@ -5714,57 +5665,36 @@ mod tests {
     fn speculative_inference_snapshot_restores_restricted_answers() {
         let solver = Solver::new(SolverConfig::default());
         let uniques = UniqueFactory::new();
-        let inner = Var::new(&uniques);
-        let outer = Var::new(&uniques);
-        let param = receiver(Type::Var(inner));
-        {
-            let mut variables = solver.variables.lock();
-            variables.insert_fresh(inner, Variable::answer(Type::None));
-            variables.insert_fresh(
-                outer,
-                Variable::Answer {
-                    ty: Type::None,
-                    frozen: false,
-                    restricted: Some(Box::new(RestrictedAnswer {
-                        error: Some(TypeVarSpecializationError::new(
-                            TypeVarSpecializationErrorKind::BadBoundSpecialization {
-                                name: param.name().clone(),
-                                got: Type::None,
-                                want: Type::Var(inner),
-                            },
-                            None,
-                        )),
-                        param,
-                    })),
-                },
-            );
-        }
-        let snapshot = solver.snapshot_reachable_vars(&[&Type::Var(outer)]);
-        {
-            let variables = solver.variables.lock();
-            variables.update(inner, Variable::answer(Type::any_implicit()));
-            variables.update(outer, Variable::answer(Type::None));
-        }
+        let var = Var::new(&uniques);
+        let param = quantified(QuantifiedKind::TypeVar, 0);
+        solver.variables.lock().insert_fresh(
+            var,
+            Variable::Answer {
+                ty: Type::None,
+                frozen: false,
+                restricted: Some(Box::new(RestrictedAnswer {
+                    error: Some(TypeVarSpecializationError::new(
+                        TypeVarSpecializationErrorKind::BadBoundSpecialization {
+                            name: param.name().clone(),
+                            got: Type::None,
+                            want: Type::never(),
+                        },
+                        None,
+                    )),
+                    param,
+                })),
+            },
+        );
+        let snapshot = solver.snapshot_reachable_vars(&[&Type::Var(var)]);
+        solver
+            .variables
+            .lock()
+            .update(var, Variable::answer(Type::None));
         solver.restore_vars(snapshot);
-        let variables = solver.variables.lock();
-        assert!(matches!(&*variables.get(inner), Variable::Answer { ty, .. } if ty.is_none()));
         assert!(matches!(
-            &*variables.get(outer),
+            &*solver.variables.lock().get(var),
             Variable::Answer { restricted: Some(restricted), .. } if restricted.error.is_some()
         ));
-    }
-
-    /// A receiver bounded by `bound`.
-    fn receiver(bound: Type) -> Quantified {
-        Quantified::receiver(
-            QuantifiedIdentity::new(
-                test_module_key("test"),
-                AnchorIndex::first(QuantifiedAnchor::None),
-                QuantifiedOrigin::MethodReceiver,
-            ),
-            Name::new_static("Receiver"),
-            bound,
-        )
     }
 
     fn quantified_with_restriction(
