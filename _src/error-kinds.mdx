@@ -1156,7 +1156,8 @@ def g() -> None: ...
 Default severity: `hint`
 
 A block of code that is inactive in the current type-checking configuration. Pyrefly does not check
-inactive code, and the IDE greys it out.
+inactive code, and the IDE greys it out. Suppression comments in inactive code are never reported as
+unused, since another configuration may need them.
 
 Before 1.5.0, this was an IDE-only diagnostic named `unreachable-code`, which could not be
 configured.
@@ -3159,7 +3160,7 @@ A condition that consults the runtime environment — `sys.version_info`, `sys.p
 configuration being checked and is live under another, so flagging it would be a false
 positive on code that deliberately supports several environments.
 
-Unreachable regions are grayed out in the editor.
+Unreachable regions are grayed out in the editor, and Pyrefly reports no other errors in them, except those that do not depend on the code running, such as syntax errors. Suppression comments in them are never reported as unused.
 
 <Since version="1.4.0">
 
@@ -3461,7 +3462,7 @@ async def bar():
 
 Default severity: `ignore`
 
-This error is raised when a `# pyrefly: ignore` comment is not used to suppress an error, and can be safely removed.
+This error is raised when a `# pyrefly: ignore` comment is not used to suppress an error, and can be safely removed. A comment in unreachable or inactive code is never reported.
 
 <Since version="1.5.0">
 
