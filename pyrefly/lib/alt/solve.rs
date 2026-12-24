@@ -331,7 +331,8 @@ impl AliasExpansionBudget {
         depth: usize,
     ) -> Result<(), AliasTooComplex> {
         self.spend(args.len())?;
-        let substitutions: SmallMap<_, _> = params.iter().zip(args).collect();
+        let substitutions: SmallMap<_, _> =
+            params.iter().map(Quantified::identity).zip(args).collect();
         if substitutions.is_empty() {
             return Ok(());
         }
@@ -340,7 +341,7 @@ impl AliasExpansionBudget {
         let deepest = self.charge(ty, depth)?;
         let mut result = Ok(());
         ty.subst_mut_fn(&mut |param| {
-            let arg = *substitutions.get(param)?;
+            let arg = *substitutions.get(param.identity())?;
             result = result.and_then(|()| self.charge(arg, deepest).map(|_| ()));
             result.is_ok().then(|| arg.clone())
         });

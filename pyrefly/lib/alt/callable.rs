@@ -2842,6 +2842,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
             let mp = targs
                 .iter_paired()
                 .filter(|(_, ty)| matches!(ty, Type::Var(v) if qs.vars().contains(v)))
+                .map(|(param, ty)| (param.identity(), ty))
                 .collect();
             callable.params.visit_mut(&mut |t| t.subst_mut(&mp));
             if let Some(obj) = self_obj.as_mut() {

@@ -852,13 +852,13 @@ impl ClassField {
             ty.subst_self_type_mut(&self_type);
             match ty {
                 Type::Function(_) | Type::Overload(_) => {
-                    ty.subst_mut_fn(&mut |q| mp.get(q).map(|ty| (*ty).clone()))
+                    ty.subst_mut_fn(&mut |q| mp.get(q.identity()).map(|ty| (*ty).clone()))
                 }
                 Type::Forall(f) if matches!(f.body, Forallable::Function(_)) => {
-                    ty.subst_mut_fn(&mut |q| mp.get(q).map(|ty| (*ty).clone()))
+                    ty.subst_mut_fn(&mut |q| mp.get(q.identity()).map(|ty| (*ty).clone()))
                 }
                 Type::ClassType(cls) if cls.partialmethod_signature().is_some() => {
-                    ty.subst_mut_fn(&mut |q| mp.get(q).map(|ty| (*ty).clone()))
+                    ty.subst_mut_fn(&mut |q| mp.get(q.identity()).map(|ty| (*ty).clone()))
                 }
                 _ => {
                     let mut qs: SmallSet<&Quantified> = SmallSet::new();
@@ -4016,7 +4016,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                         class.name(self),
                     ),
                 );
-                (qs_owner.push((*q).clone()), ts.push(q.as_gradual_type(self)))
+                (qs_owner.push(q.identity().clone()), ts.push(q.as_gradual_type(self)))
             })
             .collect::<SmallMap<_, _>>();
         drop(qs);
@@ -4091,7 +4091,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                         Some(tparams) => {
                             let any = self.heap.mk_any_implicit();
                             p.clone()
-                                .subst(&tparams.iter().map(|q| (q, &any)).collect())
+                                .subst(&tparams.iter().map(|q| (q.identity(), &any)).collect())
                         }
                         None => p.clone(),
                     };

@@ -69,6 +69,7 @@ use crate::named_ints::NamedInts;
 use crate::param_spec::ParamSpec;
 use crate::quantified::Quantified;
 use crate::quantified::QuantifiedAnchor;
+use crate::quantified::QuantifiedIdentity;
 use crate::quantified::QuantifiedKind;
 use crate::quantified::QuantifiedOrigin;
 use crate::quantified::TypeVarLike;
@@ -678,20 +679,23 @@ impl TArgs {
         })))
     }
 
-    pub fn substitution_map(&self) -> SmallMap<&Quantified, &Type> {
-        let tparams = self.tparams();
-        let tys = self.as_slice();
-        tparams.iter().zip(tys.iter()).collect()
+    pub fn substitution_map(&self) -> SmallMap<&QuantifiedIdentity, &Type> {
+        self.iter_paired()
+            .map(|(param, arg)| (param.identity(), arg))
+            .collect()
     }
 
     /// Resolve the declaration placeholders a constructor signature still contained when read.
     /// Arguments already specialized at that point must not be substituted a second time.
-    pub fn inferred_args_substitution(&self, before: &Self) -> SmallMap<&Quantified, &Type> {
+    pub fn inferred_args_substitution(
+        &self,
+        before: &Self,
+    ) -> SmallMap<&QuantifiedIdentity, &Type> {
         self.iter_paired()
             .zip(before.as_slice())
             .filter_map(|((param, after), before)| {
                 (matches!(before, Type::Quantified(q) if &**q == param) && before != after)
-                    .then_some((param, after))
+                    .then_some((param.identity(), after))
             })
             .collect()
     }
@@ -726,7 +730,7 @@ impl TArgs {
                 Some(receiver) => {
                     let mp = self.substitution_map();
                     ty.subst_mut_fn_with_receiver(
-                        &mut |q| mp.get(q).map(|t| (*t).clone()),
+                        &mut |q| mp.get(q.identity()).map(|t| (*t).clone()),
                         receiver,
                     );
                 }
@@ -741,14 +745,15 @@ impl TArgs {
     }
 }
 
-pub struct Substitution<'a>(SmallMap<&'a Quantified, &'a Type>);
+/// Replaces type parameters with types.
+pub struct Substitution<'a>(SmallMap<&'a QuantifiedIdentity, &'a Type>);
 
 impl<'a> Substitution<'a> {
     /// Builds a substitution for a prefix of `tparams` by pairing `args` with the first
     /// `args.len()` parameters.
     pub fn for_prefix(tparams: &'a TParams, args: &'a [Type]) -> Self {
         assert!(args.len() <= tparams.len());
-        Self(tparams.iter().zip(args).collect())
+        Self(tparams.iter().map(Quantified::identity).zip(args).collect())
     }
 
     pub(crate) fn substitute_into_mut(&self, ty: &mut Type) {
@@ -2098,13 +2103,13 @@ impl Type {
         f(self, mp, receiver, &TParamScope::empty());
     }
 
-    pub fn subst_mut(&mut self, mp: &SmallMap<&Quantified, &Type>) {
+    pub fn subst_mut(&mut self, mp: &SmallMap<&QuantifiedIdentity, &Type>) {
         if !mp.is_empty() {
-            self.subst_mut_fn(&mut |x| mp.get(x).map(|t| (*t).clone()));
+            self.subst_mut_fn(&mut |x| mp.get(x.identity()).map(|t| (*t).clone()));
         }
     }
 
-    pub fn subst(mut self, mp: &SmallMap<&Quantified, &Type>) -> Self {
+    pub fn subst(mut self, mp: &SmallMap<&QuantifiedIdentity, &Type>) -> Self {
         self.subst_mut(mp);
         self
     }

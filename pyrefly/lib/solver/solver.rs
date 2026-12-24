@@ -1730,7 +1730,7 @@ impl Solver {
         let qs = params.iter().collect::<Vec<_>>();
         let vs = self.fresh_quantified_vars_with(&qs, uniques, ignore_default, env);
         let ts = vs.0.map(|v| v.to_type(&self.heap));
-        let t = t.subst(&qs.into_iter().zip(&ts).collect());
+        let t = t.subst(&qs.into_iter().map(Quantified::identity).zip(&ts).collect());
         (vs, t)
     }
 
@@ -1767,7 +1767,7 @@ impl Solver {
         // Substitute fresh vars for the quantifieds in the self param.
         let vs = self.fresh_quantified_vars(&qs, uniques, env);
         let ts = vs.0.map(|v| v.to_type(&self.heap));
-        let mp = qs.into_iter().zip(&ts).collect();
+        let mp = qs.into_iter().map(Quantified::identity).zip(&ts).collect();
         let self_param = self_param.clone().subst(&mp);
         callable.visit_mut(&mut |t| t.subst_mut(&mp));
         drop(mp);
