@@ -1129,18 +1129,13 @@ impl Bindings {
             .then_some((scope.legacy_tparams, scope.parameters))
     }
 
-    /// The binding that the binding at `idx` forwards to, following forwards and narrows of
-    /// nothing, with its index.
+    /// The binding that the binding at `idx` starts from before narrowing, with its index.
     pub(crate) fn original_binding(&self, mut idx: Idx<Key>) -> Option<(Idx<Key>, &Binding)> {
         let mut gas = Gas::new(100);
         loop {
             let binding = self.get(idx);
-            let next = match binding {
-                Binding::Phi(JoinStyle::NarrowOf(next), ..) => *next,
-                binding => match binding.forward_target() {
-                    Some(next) => next,
-                    None => return Some((idx, binding)),
-                },
+            let Some(next) = binding.before_narrowing_step() else {
+                return Some((idx, binding));
             };
             if gas.stop() {
                 return None;
