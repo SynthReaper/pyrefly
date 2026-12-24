@@ -3516,3 +3516,61 @@ fn test_bundled_third_party_stub_ignores_importer_search_path() {
         assert!(!errors.is_empty());
     }
 }
+
+/// A notebook's cells can run separately, so an exit in one cell leaves the code of the next cells
+/// checked, with the names that the earlier cells bound. The defaults of a named tuple may be set in
+/// the cell after the one that defines it.
+#[test]
+fn test_notebook_exit_in_cell_leaves_later_cells_checked() {
+    let temp_dir = TempDir::new().unwrap();
+    let notebook_path = temp_dir.path().join("test.ipynb");
+    let cell = |source: &str| {
+        format!(
+            r#"{{"cell_type": "code", "execution_count": null, "metadata": {{}}, "outputs": [], "source": {}}}"#,
+            serde_json::to_string(source).unwrap()
+        )
+    };
+    let cells = [
+        cell("import sys\nx: int = 1\nraise ValueError()"),
+        cell("y: int = x\nz: int = \"bad\"\nsys.exit(1)"),
+        cell("w: int = \"also bad\"\nmissing"),
+        cell("from collections import namedtuple\nP = namedtuple(\"P\", [\"a\"])"),
+        cell("P.__new__.__defaults__ = (1,)\nP().b"),
+    ];
+    let notebook = format!(
+        r#"{{"cells": [{}], "metadata": {{}}, "nbformat": 4, "nbformat_minor": 4}}"#,
+        cells.join(", ")
+    );
+    fs::write(&notebook_path, notebook).unwrap();
+
+    let mut config = ConfigFile::default();
+    config.python_environment.set_empty_to_default();
+    config.configure();
+    let config = ArcId::new(config);
+    let sys_info = config.get_sys_info();
+    let state = State::new(ConfigFinder::new_constant(config), TEST_THREAD_COUNT);
+    let handle = Handle::new(
+        ModuleName::from_str("test"),
+        ModulePath::filesystem(notebook_path),
+        sys_info,
+    );
+    let mut t = state.new_committable_transaction(Require::Exports, None);
+    t.as_mut().run(&[handle.dupe()], Require::Errors, None);
+    state.commit_transaction(t, None);
+    let errors = state.transaction().get_errors([&handle]).collect_errors();
+    assert!(errors.hints.is_empty(), "no cell is labeled unreachable");
+    let errors = errors
+        .ordinary
+        .into_iter()
+        .map(|e| e.msg().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        errors,
+        vec![
+            "`Literal['bad']` is not assignable to `int`".to_owned(),
+            "`Literal['also bad']` is not assignable to `int`".to_owned(),
+            "Could not find name `missing`".to_owned(),
+            "Object of class `P` has no attribute `b`".to_owned(),
+        ]
+    );
+}

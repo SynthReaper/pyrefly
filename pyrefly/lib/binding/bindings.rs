@@ -1565,7 +1565,10 @@ impl Bindings {
         builder.inject_shadowed_implicit_builtins();
         builder.inject_nested_globals();
         builder.inject_globals();
-        builder.stmts(x.body, &NestingContext::toplevel());
+        match module_info.notebook() {
+            Some(notebook) => builder.notebook_cells(x.body, notebook.cell_offsets()),
+            None => builder.stmts(x.body, &NestingContext::toplevel()),
+        }
         assert_eq!(builder.scopes.loop_depth(), 0);
 
         // A loop-head phi used inside its loop stands for the read. For a class field
@@ -2568,6 +2571,43 @@ impl<'a> BindingsBuilder<'a> {
                 Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
                 _ => x.recurse(&mut |x| self.declare_skipped_captures(slice::from_ref(x))),
             }
+        }
+    }
+
+    /// Bind the statements of a notebook, whose cells start at `cell_offsets`. A cell can run
+    /// without the cells before it, so each one is a suite of its own: an exit in one ends the flow
+    /// only to the end of the cell.
+    fn notebook_cells(&mut self, body: ThinVec<Stmt>, cell_offsets: &[TextSize]) {
+        let mut cells: Vec<ThinVec<Stmt>> = Vec::new();
+        let mut next_cell = 1;
+        for x in body {
+            let starts_cell = cell_offsets
+                .get(next_cell..)
+                .unwrap_or_default()
+                .iter()
+                .take_while(|start| **start <= x.range().start())
+                .count();
+            // An assignment to the `__defaults__` of a named tuple is bound together with the
+            // definition right before it, so it stays in that cell.
+            let sets_defaults_of_last = if let Some(Stmt::Assign(last)) =
+                cells.last().and_then(|cell| cell.last())
+                && let [Expr::Name(name)] = last.targets.as_slice()
+            {
+                extract_new_defaults(&x, &name.id).is_some()
+            } else {
+                false
+            };
+            if cells.is_empty() || (starts_cell > 0 && !sets_defaults_of_last) {
+                next_cell += starts_cell;
+                cells.push(ThinVec::new());
+            }
+            cells.last_mut().expect("a cell was just started").push(x);
+        }
+        for (i, cell) in cells.into_iter().enumerate() {
+            if i > 0 {
+                self.scopes.start_notebook_cell();
+            }
+            self.stmts(cell, &NestingContext::toplevel());
         }
     }
 

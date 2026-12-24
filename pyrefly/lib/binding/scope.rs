@@ -5996,6 +5996,16 @@ impl Scopes {
         }
     }
 
+    /// Start the next cell of a notebook, which can run without the cells before it: the flow is
+    /// live again, with the names that the earlier cells bound.
+    pub(crate) fn start_notebook_cell(&mut self) {
+        let facts = &mut self.current_mut().flow.facts;
+        facts.has_terminated = false;
+        facts.terminated_by_raise = false;
+        facts.is_definitely_unreachable = false;
+        facts.last_stmt_expr = None;
+    }
+
     pub(crate) fn set_definitely_unreachable(&mut self, is_definitely_unreachable: bool) {
         self.current_mut().flow.facts.is_definitely_unreachable = is_definitely_unreachable;
     }
