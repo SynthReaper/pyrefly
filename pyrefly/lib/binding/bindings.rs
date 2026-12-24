@@ -1916,6 +1916,19 @@ fn extract_new_defaults(stmt: &Stmt, name: &str) -> Option<Vec<Expr>> {
     }
 }
 
+/// Collect the starts of the names that the `global` and `nonlocal` statements in `body` declare,
+/// including those in nested suites but not those in nested functions and classes.
+fn collect_declarations(body: &[Stmt], starts: &mut SmallSet<TextSize>) {
+    for x in body {
+        match x {
+            Stmt::Global(x) => starts.extend(x.names.iter().map(|name| name.range.start())),
+            Stmt::Nonlocal(x) => starts.extend(x.names.iter().map(|name| name.range.start())),
+            Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
+            _ => x.recurse(&mut |x| collect_declarations(slice::from_ref(x), starts)),
+        }
+    }
+}
+
 /// A `yield` or `yield from` used as a whole statement, with or without a value.
 ///
 /// A dead region that begins with these is how a generator that never yields is written:
@@ -2551,12 +2564,55 @@ impl<'a> BindingsBuilder<'a> {
 
     /// Declare the names of every `global` and `nonlocal` statement in `body`, including those in
     /// nested suites but not those in nested functions and classes, which have scopes of their own.
+    ///
+    /// CPython also checks at compile time that no assignment in the scope comes before a
+    /// declaration. The flow has the assignments before the suite, and the suite's own definitions
+    /// have the ones in it.
     fn declare_skipped_captures(&mut self, body: &[Stmt]) {
+        let mut declarations = SmallSet::new();
+        collect_declarations(body, &mut declarations);
+        if declarations.is_empty() {
+            return;
+        }
+        let definitions = Definitions::new(
+            body,
+            self.module_info.name(),
+            self.module_info.path().is_init(),
+            self.scopes.in_module_scope(),
+            self.sys_info.dupe(),
+        )
+        .definitions;
+        // The first site of a name assigns it unless it is a declaration.
+        let assigned_at = |name: &Name| {
+            definitions
+                .get(name)
+                .map(|definition| definition.first_range.start())
+                .filter(|start| !declarations.contains(start))
+        };
+        self.declare_skipped_captures_in(body, &assigned_at);
+    }
+
+    fn declare_skipped_captures_in(
+        &mut self,
+        body: &[Stmt],
+        assigned_at: &impl Fn(&Name) -> Option<TextSize>,
+    ) {
+        let declare = |this: &mut Self, name: &Identifier, kind: MutableCaptureKind| {
+            if assigned_at(&name.id).is_some_and(|start| start < name.range.start()) {
+                let error = match kind {
+                    MutableCaptureKind::Global => MutableCaptureError::AssignedBeforeGlobal,
+                    MutableCaptureKind::Nonlocal => MutableCaptureError::AssignedBeforeNonlocal,
+                };
+                this.error(name.range, ErrorKind::UnknownName, error.message(name));
+            } else {
+                this.declare_mutable_capture(name, kind);
+            }
+        };
         for x in body {
             match x {
                 Stmt::Global(x) => {
                     for name in &x.names {
-                        self.declare_mutable_capture(name, MutableCaptureKind::Global);
+                        declare(self, name, MutableCaptureKind::Global);
                     }
                 }
                 // At module scope, `nonlocal` is a syntax error, which the syntax check reports
@@ -2565,11 +2621,13 @@ impl<'a> BindingsBuilder<'a> {
                 Stmt::Nonlocal(_) if self.scopes.in_module_scope() => {}
                 Stmt::Nonlocal(x) => {
                     for name in &x.names {
-                        self.declare_mutable_capture(name, MutableCaptureKind::Nonlocal);
+                        declare(self, name, MutableCaptureKind::Nonlocal);
                     }
                 }
                 Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
-                _ => x.recurse(&mut |x| self.declare_skipped_captures(slice::from_ref(x))),
+                _ => x.recurse(&mut |x| {
+                    self.declare_skipped_captures_in(slice::from_ref(x), assigned_at)
+                }),
             }
         }
     }

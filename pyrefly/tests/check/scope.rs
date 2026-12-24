@@ -4520,3 +4520,22 @@ def outer(y: Any) -> None:
     inner()
 "#,
 );
+
+// CPython checks the order of a declaration and the assignments before it at compile time, in a
+// suite that never runs too.
+testcase!(
+    test_assignment_before_declaration_in_skipped_suite,
+    r#"
+def f() -> None:
+    if False:
+        x = 1  # E: This code is unreachable
+        global x  # E: `x` was assigned in the current scope before the global declaration
+
+def g() -> None:
+    y = 1
+    def h() -> None:
+        if False:
+            y = 2  # E: This code is unreachable
+            nonlocal y  # E: `y` was assigned in the current scope before the nonlocal declaration
+"#,
+);
