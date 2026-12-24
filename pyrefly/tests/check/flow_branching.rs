@@ -261,7 +261,7 @@ testcase!(
 def f():
     if True:
         return
-    import nonexistent  # E: This code is unreachable  # E: Cannot find module `nonexistent`
+    import nonexistent  # E: This code is unreachable
 "#,
 );
 

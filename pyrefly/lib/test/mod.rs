@@ -58,6 +58,7 @@ mod tsp;
 mod tuple;
 mod type_alias;
 mod typed_dict;
+mod unchecked_code;
 mod uninitialized_instance_variable;
 mod untyped_def_behaviors;
 mod use_def;

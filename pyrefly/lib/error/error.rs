@@ -172,6 +172,10 @@ pub struct Error {
     /// symbol, so it is cleared for a deprecation reached through an implicit dunder call,
     /// which is reported at the whole enclosing expression.
     deprecated_tag: bool,
+    /// Whether the error does not depend on the code running, as a compile-time error does, though
+    /// its kind does not say so, so that it is reported in dead code too (see `depends_on_running`
+    /// in `state::errors`).
+    regardless_of_reachability: bool,
 }
 
 assert_words!(Error, 11);
@@ -892,6 +896,7 @@ impl Error {
             msg_header,
             extras,
             deprecated_tag: error_kind == ErrorKind::Deprecated,
+            regardless_of_reachability: false,
         }
     }
 
@@ -915,6 +920,16 @@ impl Error {
     pub(crate) fn without_deprecated_tag(mut self) -> Self {
         self.deprecated_tag = false;
         self
+    }
+
+    /// Report the error in dead code too. See `Error::regardless_of_reachability`.
+    pub(crate) fn regardless_of_reachability(mut self) -> Self {
+        self.regardless_of_reachability = true;
+        self
+    }
+
+    pub(crate) fn is_regardless_of_reachability(&self) -> bool {
+        self.regardless_of_reachability
     }
 
     /// Add a secondary labeled annotation to this error. These appear as additional
@@ -949,6 +964,7 @@ impl Error {
             || self.msg_details() != other.msg_details()
             || self.secondary_annotations() != other.secondary_annotations()
             || self.deprecated_tag != other.deprecated_tag
+            || self.regardless_of_reachability != other.regardless_of_reachability
         {
             return false;
         }

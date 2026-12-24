@@ -83,6 +83,28 @@ class A: ...
 "#,
 );
 
+// An import cycle through an import in unchecked code is not reported there: the import never
+// runs under this configuration.
+testcase!(
+    test_cycle_through_import_after_return,
+    env_with(&[("x", "x.py", "import main\n")]),
+    r#"
+def f() -> None:
+    return
+    import x  # E: This code is unreachable
+"#,
+);
+
+testcase!(
+    test_cycle_through_import_in_ruled_out_suite,
+    env_with(&[("x", "x.py", "import main\n")]),
+    r#"
+import sys
+if sys.platform == "win32":
+    import x
+"#,
+);
+
 testcase!(
     test_function_local_import_cycle,
     env_with(&[("x", "x.py", "def f() -> None:\n    import main\n")]),
@@ -405,11 +427,9 @@ fn test_module_read_only_for_imports_is_not_reported_to_subscriber() {
         None,
     );
     // Checking `a` skips the inactive import of `b`, so only reading the imports of `a` loads
-    // `b`, and the subscriber hears only of the modules that are checked.
-    assert_eq!(
-        import_cycle_errors(&state.transaction(), &[handle(&env, "a")]),
-        ["a:3:12-13: Import cycle: `a` -> `b` -> `a`"]
-    );
+    // `b`, and the subscriber hears only of the modules that are checked. The cycle runs through
+    // inactive code, which reports nothing.
+    assert!(import_cycle_errors(&state.transaction(), &[handle(&env, "a")]).is_empty());
     let b = handle(&env, "b");
     assert!(
         subscriber

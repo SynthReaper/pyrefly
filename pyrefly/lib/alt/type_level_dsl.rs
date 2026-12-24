@@ -294,13 +294,17 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
             *self.bindings().sys_info(),
         ) {
             Ok(validated) => Arc::new(validated),
+            // The body is checked as the definition of a transform, which does not depend on its
+            // statements running, so dead code in it reports the error too.
             Err(error) => {
-                self.error(
-                    errors,
-                    error.range,
-                    ErrorKind::InvalidArgument,
-                    format!("@shape_transform {}", error.message),
-                );
+                errors
+                    .error_builder(
+                        error.range,
+                        ErrorKind::InvalidArgument,
+                        format!("@shape_transform {}", error.message),
+                    )
+                    .regardless_of_reachability()
+                    .emit();
                 return None;
             }
         };
@@ -365,12 +369,14 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                     ) {
                         Ok(validated) => Some(Arc::new(validated)),
                         Err(error) => {
-                            self.error(
-                                errors,
-                                error.range,
-                                ErrorKind::InvalidArgument,
-                                format!("@shape_transform {}", error.message),
-                            );
+                            errors
+                                .error_builder(
+                                    error.range,
+                                    ErrorKind::InvalidArgument,
+                                    format!("@shape_transform {}", error.message),
+                                )
+                                .regardless_of_reachability()
+                                .emit();
                             None
                         }
                     }

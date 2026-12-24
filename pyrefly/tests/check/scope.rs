@@ -1778,7 +1778,7 @@ def h(c: bool) -> None:
         sys.exit(1)
     else:
         sys.exit(2)
-    print(x)  # E: This code is unreachable  # E: `x` is uninitialized
+    print(x)  # E: This code is unreachable
 "#,
 );
 

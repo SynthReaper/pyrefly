@@ -2551,11 +2551,12 @@ impl<'a> BindingsBuilder<'a> {
         }
     }
 
-    /// Record `range` as unchecked code: code that never runs under the configuration being
-    /// checked. Unchecked code is reported with one of two labels: unreachable code, which no
-    /// configuration runs, and inactive code, which a test of the environment rules out under this
-    /// configuration but which runs under another. Some unchecked code has no label, such as the
-    /// operands after one that decides a boolean operation, which no other checker reports either.
+    /// Record `range` as unchecked code: code that reports none of the errors that depend on it
+    /// running (see `depends_on_running` in `state::errors`). Unchecked code is reported with one
+    /// of two labels: unreachable code, which no configuration runs, and inactive code, which a
+    /// test of the environment rules out under the configuration being checked but which runs
+    /// under another. Some unchecked code has no label, such as the operands after one that
+    /// decides a boolean operation, which no other checker reports either.
     pub(crate) fn record_unchecked(&mut self, range: TextRange) {
         self.unchecked.push(range);
     }
@@ -2638,7 +2639,7 @@ impl<'a> BindingsBuilder<'a> {
                     MutableCaptureKind::Global => MutableCaptureError::AssignedBeforeGlobal,
                     MutableCaptureKind::Nonlocal => MutableCaptureError::AssignedBeforeNonlocal,
                 };
-                this.error(name.range, ErrorKind::UnknownName, error.message(name));
+                this.compile_time_error(name.range, ErrorKind::UnknownName, error.message(name));
             } else {
                 this.declare_mutable_capture(name, kind);
             }
@@ -3098,6 +3099,15 @@ impl<'a> BindingsBuilder<'a> {
         self.errors.error_builder(range, kind, msg).emit();
     }
 
+    /// Report an error that does not depend on the code running, such as one that CPython reports
+    /// at compile time, so that unchecked code reports it too.
+    pub(crate) fn compile_time_error(&self, range: TextRange, kind: ErrorKind, msg: String) {
+        self.errors
+            .error_builder(range, kind, msg)
+            .regardless_of_reachability()
+            .emit();
+    }
+
     /// Report an error with a detail that costs something
     /// to work out. Modules loaded below `Require::Errors` discard everything
     /// they collect, so for them the detail is never computed at all.
@@ -3145,7 +3155,16 @@ impl<'a> BindingsBuilder<'a> {
                 let should_suppress =
                     matches!(kind, MutableCaptureKind::Nonlocal) && in_module_scope;
                 if !should_suppress {
-                    self.error(name.range, ErrorKind::UnknownName, error.message(name));
+                    let msg = error.message(name);
+                    // CPython checks a declaration at compile time, wherever it is, but a `global`
+                    // declaration needs no binding there.
+                    if matches!(kind, MutableCaptureKind::Global)
+                        && matches!(error, MutableCaptureError::NotFound)
+                    {
+                        self.error(name.range, ErrorKind::UnknownName, msg);
+                    } else {
+                        self.compile_time_error(name.range, ErrorKind::UnknownName, msg);
+                    }
                 }
                 Binding::Any(AnyStyle::Error)
             }

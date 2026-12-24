@@ -305,6 +305,23 @@ pub(crate) struct LoadErrors {
     pub(crate) config: ArcId<ConfigFile>,
 }
 
+/// Whether `error` depends on the code running, so that unchecked code does not report it.
+/// Unchecked code drops only such errors. The diagnostics of the load and parse phases do not
+/// depend on it, nor do syntax errors, which CPython reports at compile time wherever the code is,
+/// nor the diagnostics that label the unchecked code itself, nor the errors reported
+/// `regardless_of_reachability`, such as the binder's checks of `global` and `nonlocal`
+/// declarations, which CPython also makes at compile time.
+fn depends_on_running(error: &Error) -> bool {
+    !error.is_regardless_of_reachability()
+        && !matches!(
+            error.error_kind(),
+            ErrorKind::ParseError
+                | ErrorKind::InvalidSyntax
+                | ErrorKind::Unreachable
+                | ErrorKind::InactiveCode
+        )
+}
+
 /// Below this many modules, `Errors` collates on the calling thread, where the work is
 /// too small to pay for moving it to a thread pool.
 const PARALLEL_COLLATION_MIN_MODULES: usize = 64;
@@ -480,18 +497,17 @@ impl Errors {
 
     /// Collate one module's diagnostics, or `None` if the module does not report any.
     /// Each category of the result is sorted by range.
-    fn collect_module_error_refs(
-        LoadErrors {
+    fn collect_module_error_refs(module: &LoadErrors) -> Option<BorrowedCollectedErrors<'_>> {
+        let LoadErrors {
             load,
             parse_errors,
             binding_errors,
+            unchecked,
             solve_errors,
             import_cycle_errors,
             module_ranges,
             config,
-            ..
-        }: &LoadErrors,
-    ) -> Option<BorrowedCollectedErrors<'_>> {
+        } = module;
         if load.error_style == ErrorStyle::Never {
             return None;
         }
@@ -502,24 +518,33 @@ impl Errors {
         let parse_errors = parse_errors
             .as_ref()
             .expect("a module with module_ranges must have parse diagnostics");
-        // Collect in the order the phases run, so diagnostics at an equal range
-        // stay in phase order.
-        let snapshots: Vec<&ModuleDiagnostics> = [&load.load_errors, parse_errors]
-            .into_iter()
-            .chain(binding_errors)
+        let unchecked = unchecked.as_deref().unwrap_or_default();
+        let checked = binding_errors
+            .iter()
             .chain(solve_errors)
             .chain(import_cycle_errors)
+            .flat_map(ModuleDiagnostics::iter)
+            .filter(|error| {
+                !depends_on_running(error) || !ranges_contain(unchecked, error.range())
+            });
+        // Collect in the order the phases run, so diagnostics at an equal range
+        // stay in phase order.
+        let errors: Vec<&Error> = load
+            .load_errors
+            .iter()
+            .chain(parse_errors.iter())
+            .chain(checked)
             .collect();
-        let mut errors = BorrowedCollectedErrors::default();
-        ErrorCollector::collect_snapshots_into(
+        let mut collected = BorrowedCollectedErrors::default();
+        ErrorCollector::collect_module_into(
             &load.module_info,
-            &snapshots,
+            errors,
             &error_config,
             &ranges.multi_line,
             &ranges.ignore_all,
-            &mut errors,
+            &mut collected,
         );
-        Some(errors)
+        Some(collected)
     }
 
     /// Match the diagnostics of `group` against its baseline file, moving the matched ones to
@@ -1377,7 +1402,7 @@ import sys
 
 def f() -> None:
     return
-    x: int = 1  # pyrefly: ignore[bad-assignment]
+    x: int = "foo"  # pyrefly: ignore[bad-assignment]
 
 if sys.platform == "win32":
     y: int = "foo"  # pyrefly: ignore[bad-assignment]
@@ -1401,8 +1426,7 @@ w = True or len(1)  # pyrefly: ignore[bad-argument-type]
     // A form feed may start the indentation of a line, as Python allows.
     #[test]
     fn test_ignore_in_unchecked_code_after_form_feed_is_never_unused() {
-        let contents =
-            "def f() -> None:\n    return\n\x0c    x: int = 1  # pyrefly: ignore[bad-assignment]\n";
+        let contents = "def f() -> None:\n    return\n\x0c    x: int = \"foo\"  # pyrefly: ignore[bad-assignment]\n";
         let (errors, _tdir) = get_errors(contents);
         let collected = errors.collect_errors();
         let unused = errors.collect_unused_ignore_errors(&collected);

@@ -3160,7 +3160,7 @@ A condition that consults the runtime environment — `sys.version_info`, `sys.p
 configuration being checked and is live under another, so flagging it would be a false
 positive on code that deliberately supports several environments.
 
-Unreachable regions are grayed out in the editor. Suppression comments in them are never reported as unused.
+Unreachable regions are grayed out in the editor, and Pyrefly reports no other errors in them, except those that do not depend on the code running, such as syntax errors. Suppression comments in them are never reported as unused.
 
 <Since version="1.4.0">
 

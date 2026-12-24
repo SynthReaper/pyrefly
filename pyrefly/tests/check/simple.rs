@@ -1053,18 +1053,29 @@ assert_type(0 if derp() else 1, Literal[0] | Literal[1])
 testcase!(
     test_raise,
     r#"
-def test_raise(exception_or_none: BaseException | None) -> None:
-    raise
-    raise None  # E: This code is unreachable # E: expected `BaseException`
-    raise BaseException
-    raise BaseException()
-    raise 42  # E: expected `BaseException`
-    raise BaseException from None
-    raise BaseException() from None
-    raise BaseException() from BaseException
-    raise BaseException() from BaseException()
-    raise BaseException() from 42   # E: expected `BaseException` or `None`
-    raise BaseException() from exception_or_none
+def test_raise(exception_or_none: BaseException | None, n: int) -> None:
+    if n == 0:
+        raise
+    elif n == 1:
+        raise None  # E: expected `BaseException`
+    elif n == 2:
+        raise BaseException
+    elif n == 3:
+        raise BaseException()
+    elif n == 4:
+        raise 42  # E: expected `BaseException`
+    elif n == 5:
+        raise BaseException from None
+    elif n == 6:
+        raise BaseException() from None
+    elif n == 7:
+        raise BaseException() from BaseException
+    elif n == 8:
+        raise BaseException() from BaseException()
+    elif n == 9:
+        raise BaseException() from 42   # E: expected `BaseException` or `None`
+    else:
+        raise BaseException() from exception_or_none
 "#,
 );
 

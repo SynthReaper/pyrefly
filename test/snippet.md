@@ -66,24 +66,19 @@ ERROR `list[int]` is not assignable to `list[str]` [bad-assignment]
 ## Snippet with multiple errors
 
 ```scrut
-$ $PYREFLY snippet "def foo(x: str) -> int: return len(x); y: str = foo(42)"
-ERROR Function declared to return `int`, but one or more paths are missing an explicit `return` [bad-return]
- --> snippet:1:20
-  |
-1 | def foo(x: str) -> int: return len(x); y: str = foo(42)
-  |                    ^^^
+$ $PYREFLY snippet $'def foo(x: str) -> int: return len(x)\ny: str = foo(42)'
 ERROR `int` is not assignable to `str` [bad-assignment]
- --> snippet:1:49
+ --> snippet:2:10
   |
-1 | def foo(x: str) -> int: return len(x); y: str = foo(42)
-  |                                           ---   ^^^^^^^
-  |                                           |
-  |                                           declared type
+2 | y: str = foo(42)
+  |    ---   ^^^^^^^
+  |    |
+  |    declared type
 ERROR Argument `Literal[42]` is not assignable to parameter `x` with type `str` in function `foo` [bad-argument-type]
- --> snippet:1:53
+ --> snippet:2:14
   |
-1 | def foo(x: str) -> int: return len(x); y: str = foo(42)
-  |                                                     ^^
+2 | y: str = foo(42)
+  |              ^^
 [1]
 ```
 
