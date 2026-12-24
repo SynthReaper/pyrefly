@@ -1309,7 +1309,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
             Type::TypeLevelDslCall(call) => {
                 return call.result_domain(self) == Some(TypeShapeDslDomain::IntTuple);
             }
-            Type::Quantified(q) if q.kind == QuantifiedKind::TypeVar => q.restriction(self),
+            Type::Quantified(q) if q.kind() == QuantifiedKind::TypeVar => q.restriction(self),
             Type::TypeVar(type_var) => Cow::Borrowed(type_var.restriction(self)),
             _ => return false,
         };
@@ -1333,7 +1333,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
             Type::TypeLevelDslCall(call) => {
                 return call.result_domain(self) == Some(TypeShapeDslDomain::IntTuples);
             }
-            Type::Quantified(q) if q.kind == QuantifiedKind::TypeVar => q.restriction(self),
+            Type::Quantified(q) if q.kind() == QuantifiedKind::TypeVar => q.restriction(self),
             Type::TypeVar(type_var) => Cow::Borrowed(type_var.restriction(self)),
             _ => return false,
         };
@@ -1385,7 +1385,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
             TypeShapeDslInputDomain::NamedInts => match ty {
                 Type::Any(_) => true,
                 Type::NamedInts(_) => true,
-                Type::Quantified(q) if q.kind == QuantifiedKind::TypeVar => {
+                Type::Quantified(q) if q.kind() == QuantifiedKind::TypeVar => {
                     q.restriction_kind() == RestrictionKind::NamedInts
                 }
                 Type::TypeVar(type_var) => {

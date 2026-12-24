@@ -1379,7 +1379,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                 let mut nonquantifieds = Vec::new();
                 self.map_over_union(left, |left| {
                     if let Type::Quantified(q) = left {
-                        quantifieds.push((**q).clone());
+                        quantifieds.push(q.clone());
                     } else {
                         nonquantifieds.push(left.clone());
                     }

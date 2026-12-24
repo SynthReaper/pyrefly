@@ -69,7 +69,7 @@ use crate::named_ints::NamedInts;
 use crate::param_spec::ParamSpec;
 use crate::quantified::Quantified;
 use crate::quantified::QuantifiedAnchor;
-use crate::quantified::QuantifiedIdentity;
+use crate::quantified::QuantifiedId;
 use crate::quantified::QuantifiedKind;
 use crate::quantified::QuantifiedOrigin;
 use crate::quantified::TypeVarLike;
@@ -679,23 +679,20 @@ impl TArgs {
         })))
     }
 
-    pub fn substitution_map(&self) -> SmallMap<&QuantifiedIdentity, &Type> {
+    pub fn substitution_map(&self) -> SmallMap<QuantifiedId<'_>, &Type> {
         self.iter_paired()
-            .map(|(param, arg)| (param.identity(), arg))
+            .map(|(param, arg)| (param.id(), arg))
             .collect()
     }
 
     /// Resolve the declaration placeholders a constructor signature still contained when read.
     /// Arguments already specialized at that point must not be substituted a second time.
-    pub fn inferred_args_substitution(
-        &self,
-        before: &Self,
-    ) -> SmallMap<&QuantifiedIdentity, &Type> {
+    pub fn inferred_args_substitution(&self, before: &Self) -> SmallMap<QuantifiedId<'_>, &Type> {
         self.iter_paired()
             .zip(before.as_slice())
             .filter_map(|((param, after), before)| {
-                (matches!(before, Type::Quantified(q) if &**q == param) && before != after)
-                    .then_some((param.identity(), after))
+                (matches!(before, Type::Quantified(q) if q == param) && before != after)
+                    .then_some((param.id(), after))
             })
             .collect()
     }
@@ -730,7 +727,7 @@ impl TArgs {
                 Some(receiver) => {
                     let mp = self.substitution_map();
                     ty.subst_mut_fn_with_receiver(
-                        &mut |q| mp.get(q.identity()).map(|t| (*t).clone()),
+                        &mut |q| mp.get(&q.id()).map(|t| (*t).clone()),
                         receiver,
                     );
                 }
@@ -746,14 +743,14 @@ impl TArgs {
 }
 
 /// Replaces type parameters with types.
-pub struct Substitution<'a>(SmallMap<&'a QuantifiedIdentity, &'a Type>);
+pub struct Substitution<'a>(SmallMap<QuantifiedId<'a>, &'a Type>);
 
 impl<'a> Substitution<'a> {
     /// Builds a substitution for a prefix of `tparams` by pairing `args` with the first
     /// `args.len()` parameters.
     pub fn for_prefix(tparams: &'a TParams, args: &'a [Type]) -> Self {
         assert!(args.len() <= tparams.len());
-        Self(tparams.iter().map(Quantified::identity).zip(args).collect())
+        Self(tparams.iter().map(Quantified::id).zip(args).collect())
     }
 
     pub(crate) fn substitute_into_mut(&self, ty: &mut Type) {
@@ -1227,13 +1224,13 @@ pub enum Type {
     Forall(Box<Forall<Forallable>>),
     Var(Var),
     /// The type of a value which is annotated with a type var.
-    Quantified(Box<Quantified>),
+    Quantified(Quantified),
     /// The type of type var _value_ itself, after it has been bound to a function or a class.
     /// This is equivalent to Type::TypeVar/ParamSpec/TypeVarTuple as a value, but when used
     /// in a type annotation, it becomes Type::Quantified.
-    QuantifiedValue(Box<Quantified>),
+    QuantifiedValue(Quantified),
     /// When we unpack a Type::Quantified TypeVarTuple, this is what we get
-    ElementOfTypeVarTuple(Box<Quantified>),
+    ElementOfTypeVarTuple(Quantified),
     TypeGuard(Box<Type>),
     TypeIs(Box<Type>),
     /// Used for special form `Annotated[T, ...]`.
@@ -1251,17 +1248,17 @@ pub enum Type {
     Concatenate(Box<[PrefixParam]>, Box<Type>),
     ParamSpecValue(ParamList),
     /// The type of a value which is annotated with `P.args`.
-    Args(Box<Quantified>),
+    Args(Quantified),
     /// The type of a value which is annotated with `P.kwargs`.
-    Kwargs(Box<Quantified>),
+    Kwargs(Quantified),
     /// The type of the _value_ `P.args`.
     /// This is equivalent to `typing.ParamSpecArgs`, but when used in a type annotation it
     /// becomes Type::Args.
-    ArgsValue(Box<Quantified>),
+    ArgsValue(Quantified),
     /// The type of the _value_ `P.kwargs`.
     /// This is equivalent to `typing.ParamSpecKwargs`, but when used in a type annotation it
     /// becomes Type::Kwargs.
-    KwargsValue(Box<Quantified>),
+    KwargsValue(Quantified),
     /// Used to represent a type that has a value representation, e.g. a class
     Type(Box<Type>),
     /// TypeForm[T] — a type form object (PEP 747).
@@ -1930,7 +1927,7 @@ impl Type {
             in_scope: &mut Vec<&'a Quantified>,
         ) {
             if let Type::Quantified(q) = ty {
-                if !in_scope.contains(&q.as_ref()) {
+                if !in_scope.contains(&q) {
                     f(q);
                 }
                 return;
@@ -2103,13 +2100,13 @@ impl Type {
         f(self, mp, receiver, &TParamScope::empty());
     }
 
-    pub fn subst_mut(&mut self, mp: &SmallMap<&QuantifiedIdentity, &Type>) {
+    pub fn subst_mut(&mut self, mp: &SmallMap<QuantifiedId<'_>, &Type>) {
         if !mp.is_empty() {
-            self.subst_mut_fn(&mut |x| mp.get(x.identity()).map(|t| (*t).clone()));
+            self.subst_mut_fn(&mut |x| mp.get(&x.id()).map(|t| (*t).clone()));
         }
     }
 
-    pub fn subst(mut self, mp: &SmallMap<&QuantifiedIdentity, &Type>) -> Self {
+    pub fn subst(mut self, mp: &SmallMap<QuantifiedId<'_>, &Type>) -> Self {
         self.subst_mut(mp);
         self
     }
@@ -3225,7 +3222,7 @@ mod tests {
                 TArgs::new(tparams.dupe(), vec![arg]),
             )
         };
-        let t = Type::Quantified(Box::new(t.clone()));
+        let t = Type::Quantified(t.clone());
         let plain = class_type("Bar", t.clone());
         let specialized = plain.clone().with_django_base(class_type("Baz", t.clone()));
         assert_eq!(specialized.targs().as_slice(), plain.targs().as_slice());
@@ -3339,19 +3336,19 @@ mod tests {
         let q = test_quantified("test.forall", "T");
         let nested = Forallable::Callable(Callable::list(
             ParamList::new(Vec::new()),
-            Type::Quantified(Box::new(q.clone())),
+            Type::Quantified(q.clone()),
         ))
         .forall(Arc::new(TParams::new(vec![q.clone()])));
-        let mixed = Type::concrete_tuple(vec![Type::Quantified(Box::new(q.clone())), nested]);
+        let mixed = Type::concrete_tuple(vec![Type::Quantified(q.clone()), nested]);
         assert_eq!(free_quantifieds(&mixed), vec![q.clone()]);
 
         let overload = Type::Overload(Overload {
             signatures: vec1![
                 OverloadType::Forall(Forall {
                     tparams: Arc::new(TParams::new(vec![q.clone()])),
-                    body: test_function(Type::Quantified(Box::new(q.clone()))),
+                    body: test_function(Type::Quantified(q.clone())),
                 }),
-                OverloadType::Function(test_function(Type::Quantified(Box::new(q.clone())))),
+                OverloadType::Function(test_function(Type::Quantified(q.clone()))),
             ],
             metadata: Box::new(FuncMetadata {
                 kind: FunctionKind::Overload,
@@ -3361,17 +3358,17 @@ mod tests {
         assert_eq!(free_quantifieds(&overload), vec![q.clone()]);
 
         let bound_method = Type::BoundMethod(Box::new(BoundMethod {
-            obj: Type::Quantified(Box::new(q.clone())),
+            obj: Type::Quantified(q.clone()),
             func: BoundMethodType::Forall(Forall {
                 tparams: Arc::new(TParams::new(vec![q.clone()])),
-                body: test_function(Type::Quantified(Box::new(q.clone()))),
+                body: test_function(Type::Quantified(q.clone())),
             }),
         }));
         assert_eq!(free_quantifieds(&bound_method), vec![q.clone()]);
 
         let map = Type::TypeLevelDslCall(Box::new(TypeLevelDslCall::map_int_tuples(
-            TypeLambda::new(q.clone(), Type::Quantified(Box::new(q.clone()))),
-            Type::Quantified(Box::new(q.clone())),
+            TypeLambda::new(q.clone(), Type::Quantified(q.clone())),
+            Type::Quantified(q.clone()),
         )));
         assert_eq!(free_quantifieds(&map), vec![q]);
     }

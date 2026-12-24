@@ -438,14 +438,14 @@ impl<'a> TypeDisplayContext<'a> {
     }
 
     fn fmt_quantified(&self, quantified: &Quantified, output: &mut impl TypeOutput) -> fmt::Result {
-        write!(output, "{}", quantified.name)?;
+        write!(output, "{}", quantified.name())?;
         if self.always_display_module_name
             && !self.render_source_annotation
             && !self
                 .forall_tparam_uniques
                 .borrow()
                 .contains(quantified.identity())
-            && let Some(owner) = &quantified.owner
+            && let Some(owner) = quantified.owner()
         {
             write!(output, "@{owner}")?;
         }
@@ -515,7 +515,7 @@ impl<'a> TypeDisplayContext<'a> {
         } else if param.is_type_var_tuple() {
             write!(f, "*")?;
         }
-        write!(f, "{}", param.name)?;
+        write!(f, "{}", param.name())?;
         match &*param.restriction(self.env) {
             Restriction::Bound(ty) => write!(f, ": {}", self.display_internal(ty))?,
             Restriction::Constraints(tys) if !tys.is_empty() => {
@@ -1253,7 +1253,7 @@ impl<'a> TypeDisplayContext<'a> {
             {
                 let (mapper, _, source) = map.parts();
                 write!(output, "{}[lambda ", call.function_name())?;
-                output.write_str(mapper.parameter().name.as_str())?;
+                output.write_str(mapper.parameter().name().as_str())?;
                 output.write_str(": ")?;
                 self.fmt_helper_generic(mapper.body(), false, output)?;
                 output.write_str(", ")?;
@@ -3208,9 +3208,9 @@ pub(crate) mod tests {
         let t = fake_tparam(0, "T", QuantifiedKind::TypeVar);
         let p = fake_tparam(1, "P", QuantifiedKind::ParamSpec);
         let r = fake_tparam(2, "R", QuantifiedKind::TypeVar);
-        let t_type = Type::Quantified(Box::new(t.clone()));
-        let p_type = Type::Quantified(Box::new(p.clone()));
-        let r_type = Type::Quantified(Box::new(r.clone()));
+        let t_type = Type::Quantified(t.clone());
+        let p_type = Type::Quantified(p.clone());
+        let r_type = Type::Quantified(r.clone());
         let str_type = Type::ClassType(ClassType::new(
             fake_class(&env, "str", "builtins", 0),
             TArgs::default(),

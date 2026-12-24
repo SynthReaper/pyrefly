@@ -1804,7 +1804,7 @@ mod tests {
     }
 
     fn quantified_type_var(bound: Type, env: &TestTypeEnv) -> Type {
-        Type::Quantified(Box::new(Quantified::new(
+        Type::Quantified(Quantified::new(
             QuantifiedIdentity::new(
                 test_module_key("__test__"),
                 AnchorIndex::first(QuantifiedAnchor::None),
@@ -1813,7 +1813,7 @@ mod tests {
             Name::new_static("N"),
             QuantifiedKind::TypeVar,
             PreInferenceVariance::Invariant,
-        )))
+        ))
     }
 
     fn legacy_type_var(bound: Type, env: &TestTypeEnv) -> Type {

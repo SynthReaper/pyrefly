@@ -195,7 +195,7 @@ pub(crate) fn direct_function_parameter_sources(
                     Some((index, name.range(), false))
                 }
                 (Some(annotation), Param::Varargs(_, Type::Unpack(inner, _)))
-                    if matches!(&**inner, Type::Quantified(q) if q.as_ref() == tparam) =>
+                    if matches!(&**inner, Type::Quantified(q) if q == tparam) =>
                 {
                     Some((index, annotation.range(), true))
                 }
@@ -331,7 +331,7 @@ impl<Ans: LookupAnswer> AnswersSolver<'_, '_, Ans> {
                         | Param::KwOnly(_, ty, _)
                         | Param::Kwargs(_, ty) => ty,
                     };
-                    matches!(capture_named_ints_source(ty), Some(Type::Quantified(q)) if q.as_ref() == tparam)
+                    matches!(capture_named_ints_source(ty), Some(Type::Quantified(q)) if q == tparam)
                 })
                 .count();
             if sources != 1 {

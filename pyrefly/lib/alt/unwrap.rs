@@ -94,7 +94,7 @@ impl<'a, 'b> HintRef<'a, 'b> {
         hint.filter(|hint| {
             targs
                 .iter_paired()
-                .any(|(param, ty)| matches!(ty, Type::Quantified(q) if q.as_ref() == param))
+                .any(|(param, ty)| matches!(ty, Type::Quantified(q) if q == param))
                 || targs
                     .as_slice()
                     .iter()
@@ -537,7 +537,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                         elements.push(*unbounded_middle);
                     }
                     Type::Quantified(q) if q.is_type_var_tuple() => {
-                        elements.push(self.heap.mk_element_of_type_var_tuple((*q).clone()))
+                        elements.push(self.heap.mk_element_of_type_var_tuple(q.clone()))
                     }
                     _ => {
                         // We can't figure out the middle, fall back to `object`

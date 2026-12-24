@@ -67,11 +67,11 @@ impl Type {
     fn finalize_free_quantifieds_mut(&mut self, env: &dyn TypeEnv) {
         fn go(ty: &mut Type, scope: &TParamScope, env: &dyn TypeEnv) {
             if let Type::Quantified(q) = ty {
-                if q.needs_finalization {
+                if q.needs_finalization() {
                     if scope.declares(q) {
                         // The enclosing callable chose this quantified before descending into its
                         // body. Clear the marker here to avoid another walk over that body.
-                        q.needs_finalization = false
+                        q.take_finalization_marker();
                     } else {
                         // We failed to find a callable to scope this free quantified to.
                         *ty = q.as_gradual_type(env);
@@ -104,7 +104,7 @@ impl Type {
 
     fn finalize_exposed_free_quantifieds_mut(&mut self, env: &dyn TypeEnv) {
         match self {
-            Type::Quantified(q) if q.needs_finalization => *self = q.as_gradual_type(env),
+            Type::Quantified(q) if q.needs_finalization() => *self = q.as_gradual_type(env),
             Type::ClassType(_) => {} // Skip finalizing free quantifieds in class instances.
             _ => {
                 if self.is_toplevel_callable() {
@@ -286,7 +286,7 @@ impl Type {
 
     /// Whether this type is a placeholder for deferred callable structure.
     pub fn is_placeholder(&self) -> bool {
-        matches!(self, Type::Quantified(q) if q.needs_finalization)
+        matches!(self, Type::Quantified(q) if q.needs_finalization())
     }
 }
 
@@ -306,13 +306,13 @@ impl Callable {
         let mut to_declare = found
             .into_iter()
             .filter(|q| {
-                q.needs_finalization
+                q.needs_finalization()
                     && !scope.declares(q)
                     && !declared_here.is_some_and(|tparams| tparams.iter().any(|x| x == *q))
             })
             .map(|q| {
                 let mut q = q.clone();
-                q.needs_finalization = false;
+                q.take_finalization_marker();
                 q
             })
             .collect::<Vec<_>>();

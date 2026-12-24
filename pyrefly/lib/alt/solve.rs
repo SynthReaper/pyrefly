@@ -331,8 +331,7 @@ impl AliasExpansionBudget {
         depth: usize,
     ) -> Result<(), AliasTooComplex> {
         self.spend(args.len())?;
-        let substitutions: SmallMap<_, _> =
-            params.iter().map(Quantified::identity).zip(args).collect();
+        let substitutions: SmallMap<_, _> = params.iter().map(Quantified::id).zip(args).collect();
         if substitutions.is_empty() {
             return Ok(());
         }
@@ -341,7 +340,7 @@ impl AliasExpansionBudget {
         let deepest = self.charge(ty, depth)?;
         let mut result = Ok(());
         ty.subst_mut_fn(&mut |param| {
-            let arg = *substitutions.get(param.identity())?;
+            let arg = *substitutions.get(&param.id())?;
             result = result.and_then(|()| self.charge(arg, deepest).map(|_| ()));
             result.is_ok().then(|| arg.clone())
         });
@@ -1838,7 +1837,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                 if let Type::Quantified(q) = middle
                     && q.is_type_var_tuple()
                 {
-                    vec![Iterable::OfTypeVarTuple((**q).clone())]
+                    vec![Iterable::OfTypeVarTuple(q.clone())]
                 } else {
                     self.iterate(middle, range, errors, orig_context)
                 }
@@ -5228,7 +5227,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
             Type::Quantified(q)
                 if let Restriction::Bound(Type::ClassType(cls)) = &*q.restriction(self) =>
             {
-                Some((cls.clone(), SuperReceiver::TypeVar((**q).clone())))
+                Some((cls.clone(), SuperReceiver::TypeVar(q.clone())))
             }
             _ => None,
         }
@@ -9473,8 +9472,8 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                 errors,
                 context,
             )),
-            Type::ArgsValue(q) => Some(self.heap.mk_args(*q)),
-            Type::KwargsValue(q) => Some(self.heap.mk_kwargs(*q)),
+            Type::ArgsValue(q) => Some(self.heap.mk_args(q)),
+            Type::KwargsValue(q) => Some(self.heap.mk_kwargs(q)),
             // Int and Tensor are already type forms.
             ty @ Type::Int(_) => Some(ty),
             ty @ Type::IntTuple(_) => Some(ty),

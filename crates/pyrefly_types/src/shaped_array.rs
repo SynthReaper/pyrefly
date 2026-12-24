@@ -699,7 +699,7 @@ fn dim_to_carrier_element(dim: &Int) -> Type {
 fn is_valid_internal_dim(dim: &Type, env: &dyn TypeEnv) -> bool {
     match dim {
         Type::Int(expr) => is_valid_internal_int(expr, env),
-        Type::Quantified(q) => q.kind == QuantifiedKind::IntVar,
+        Type::Quantified(q) => q.kind() == QuantifiedKind::IntVar,
         Type::TypeVar(tv) => tv.kind() == QuantifiedKind::IntVar,
         Type::Var(_) | Type::Any(_) => true,
         Type::TypeLevelDslCall(call) => call.result_domain(env) == Some(TypeShapeDslDomain::Int),
@@ -745,7 +745,7 @@ fn carrier_element_to_dim(carrier: &Type, env: &dyn TypeEnv) -> Option<Int> {
         Type::Int(expr) if is_valid_internal_int(expr, env) => {
             Some(canonicalize_int_dim(expr.clone(), env))
         }
-        Type::Quantified(q) if q.kind == QuantifiedKind::IntVar => {
+        Type::Quantified(q) if q.kind() == QuantifiedKind::IntVar => {
             Some(type_to_dim_recover(carrier.clone(), env))
         }
         Type::TypeVar(tv) if tv.kind() == QuantifiedKind::IntVar => {
@@ -806,7 +806,7 @@ pub fn is_tuple_carrier_shape_middle(ty: &Type, env: &dyn TypeEnv) -> bool {
     }
     matches!(ty, Type::Var(_))
         || matches!(ty, Type::TypeVar(tv) if tv.kind() == QuantifiedKind::TypeVar)
-        || matches!(ty, Type::Quantified(q) if q.kind == QuantifiedKind::TypeVar)
+        || matches!(ty, Type::Quantified(q) if q.kind() == QuantifiedKind::TypeVar)
 }
 
 fn is_unresolved_shape_middle(ty: &Type, env: &dyn TypeEnv) -> bool {
@@ -816,7 +816,7 @@ fn is_unresolved_shape_middle(ty: &Type, env: &dyn TypeEnv) -> bool {
     matches!(
         ty,
         Type::Var(_) | Type::TypeVarTuple(_) | Type::Materialization
-    ) || matches!(ty, Type::Quantified(q) if q.kind == QuantifiedKind::TypeVarTuple)
+    ) || matches!(ty, Type::Quantified(q) if q.kind() == QuantifiedKind::TypeVarTuple)
         || is_tuple_carrier_shape_middle(ty, env)
 }
 
@@ -1526,7 +1526,7 @@ mod tests {
 
     /// A PEP 695 type parameter `[Name: <bound>]`.
     fn pep695_type_var(name: &str, restriction: Restriction, env: &TestTypeEnv) -> Type {
-        Type::Quantified(Box::new(Quantified::new(
+        Type::Quantified(Quantified::new(
             QuantifiedIdentity::new(
                 test_module_key("__test__"),
                 AnchorIndex::first(QuantifiedAnchor::None),
@@ -1535,7 +1535,7 @@ mod tests {
             Name::new(name),
             QuantifiedKind::TypeVar,
             PreInferenceVariance::Invariant,
-        )))
+        ))
     }
 
     /// A legacy `Name = TypeVar("Name", bound=...)` type variable.
@@ -1591,7 +1591,7 @@ mod tests {
     #[test]
     fn prewrapped_invalid_slice_int_recovers_to_gradual() {
         let env = &TestTypeEnv::new();
-        let ordinary = Type::Quantified(Box::new(fake_tparam("T", QuantifiedKind::TypeVar)));
+        let ordinary = Type::Quantified(fake_tparam("T", QuantifiedKind::TypeVar));
         let invalid = Type::Int(Int::add(size(1), ordinary, env));
 
         assert_eq!(type_to_dim(&invalid, env), None);
@@ -1721,7 +1721,7 @@ mod tests {
     fn unpacked_from_types_recovers_invalid_boundary_affixes() {
         let env = &TestTypeEnv::new();
         let middle = shape_carrier("Shape");
-        let invalid_kind = Type::Quantified(Box::new(fake_tparam("T", QuantifiedKind::TypeVar)));
+        let invalid_kind = Type::Quantified(fake_tparam("T", QuantifiedKind::TypeVar));
         let invalid_symbolic = Type::Int(Int::Symbolic(Box::new(bool_literal())));
 
         assert_eq!(
@@ -1975,7 +1975,7 @@ mod tests {
     #[test]
     fn concrete_projects_to_int_dims_not_literals() {
         let env = TestTypeEnv::new();
-        let n = Type::Quantified(Box::new(Quantified::new(
+        let n = Type::Quantified(Quantified::new(
             QuantifiedIdentity::new(
                 test_module_key("__test__"),
                 AnchorIndex::first(QuantifiedAnchor::None),
@@ -1984,7 +1984,7 @@ mod tests {
             Name::new("N"),
             QuantifiedKind::IntVar,
             PreInferenceVariance::Invariant,
-        )));
+        ));
         let projected = IntTuple::from_types(vec![size(2), n.clone()], &env).to_tuple_type(&env);
 
         assert_eq!(
@@ -2019,7 +2019,7 @@ mod tests {
     #[test]
     fn unpacked_typevartuple_middle_projects_as_variadic() {
         let env = &TestTypeEnv::new();
-        let s = Type::Quantified(Box::new(Quantified::new(
+        let s = Type::Quantified(Quantified::new(
             QuantifiedIdentity::new(
                 test_module_key("__test__"),
                 AnchorIndex::first(QuantifiedAnchor::None),
@@ -2028,7 +2028,7 @@ mod tests {
             Name::new("S"),
             QuantifiedKind::TypeVarTuple,
             PreInferenceVariance::Invariant,
-        )));
+        ));
         let projected =
             IntTuple::unpacked(vec![dim(2)], s.clone(), vec![dim(3)], env).to_tuple_type(env);
 
@@ -2061,7 +2061,7 @@ mod tests {
     #[test]
     fn affixed_tuple_carrier_middle_displays_as_bare_splat() {
         let env = TestTypeEnv::new();
-        let middle = Type::Quantified(Box::new(Quantified::new(
+        let middle = Type::Quantified(Quantified::new(
             QuantifiedIdentity::new(
                 test_module_key("__test__"),
                 AnchorIndex::first(QuantifiedAnchor::None),
@@ -2070,7 +2070,7 @@ mod tests {
             Name::new("S"),
             QuantifiedKind::TypeVar,
             PreInferenceVariance::Invariant,
-        )));
+        ));
 
         assert_eq!(
             IntTuple::unpacked(vec![dim(1)], middle, vec![dim(2)], &env)
@@ -2165,7 +2165,7 @@ mod tests {
     #[test]
     fn raw_internal_intvar_carrier_elements_pass_through() {
         let env = &TestTypeEnv::new();
-        let quantified = Type::Quantified(Box::new(fake_tparam("N", QuantifiedKind::IntVar)));
+        let quantified = Type::Quantified(fake_tparam("N", QuantifiedKind::IntVar));
         let dims = vec![size(8), Type::Any(AnyStyle::Explicit), quantified];
 
         assert_eq!(
@@ -2177,7 +2177,7 @@ mod tests {
     #[test]
     fn int_carriers_with_internal_operands_pass_through() {
         let env = &TestTypeEnv::new();
-        let quantified = Type::Quantified(Box::new(fake_tparam("N", QuantifiedKind::IntVar)));
+        let quantified = Type::Quantified(fake_tparam("N", QuantifiedKind::IntVar));
         let symint = Type::Int(Int::add(quantified.clone(), size(1), env));
 
         assert_eq!(
@@ -2201,7 +2201,7 @@ mod tests {
         }
 
         // A raw `IntVar` is unaffected and still projects to a symbolic leaf.
-        let int_var = Type::Quantified(Box::new(fake_tparam("N", QuantifiedKind::IntVar)));
+        let int_var = Type::Quantified(fake_tparam("N", QuantifiedKind::IntVar));
         assert_eq!(
             tuple_carrier_to_shape(&concrete_carrier(vec![int_var.clone()]), env),
             Some(IntTuple::from_ints(
@@ -2248,7 +2248,7 @@ mod tests {
     #[test]
     fn raw_typevar_carrier_projects_to_variadic_shape() {
         let env = &TestTypeEnv::new();
-        let carrier = Type::Quantified(Box::new(Quantified::new(
+        let carrier = Type::Quantified(Quantified::new(
             QuantifiedIdentity::new(
                 test_module_key("__test__"),
                 AnchorIndex::first(QuantifiedAnchor::None),
@@ -2257,7 +2257,7 @@ mod tests {
             Name::new("Shape"),
             QuantifiedKind::TypeVar,
             PreInferenceVariance::Invariant,
-        )));
+        ));
         let shape = IntTuple::unpacked(Vec::new(), carrier.clone(), Vec::new(), env);
 
         assert_eq!(tuple_carrier_to_shape(&carrier, env), Some(shape));
@@ -2356,9 +2356,9 @@ mod tests {
             Type::ClassType(fake_class_type(&env, "builtins", "str")),
             size(3),
             bool_literal(),
-            Type::Quantified(Box::new(fake_tparam("T", QuantifiedKind::TypeVar))),
-            Type::Quantified(Box::new(fake_tparam("P", QuantifiedKind::ParamSpec))),
-            Type::Quantified(Box::new(fake_tparam("Ts", QuantifiedKind::TypeVarTuple))),
+            Type::Quantified(fake_tparam("T", QuantifiedKind::TypeVar)),
+            Type::Quantified(fake_tparam("P", QuantifiedKind::ParamSpec)),
+            Type::Quantified(fake_tparam("Ts", QuantifiedKind::TypeVarTuple)),
         ]));
         let shape = IntTuple::unpacked(vec![dim(1)], middle, vec![dim(4)], &env);
         let expected = IntTuple::from_types(
@@ -2440,9 +2440,9 @@ mod tests {
     fn invalid_quantified_unbounded_middle_elements_recover_to_gradual() {
         let env = &TestTypeEnv::new();
         let invalid_elements = [
-            Type::Quantified(Box::new(fake_tparam("T", QuantifiedKind::TypeVar))),
-            Type::Quantified(Box::new(fake_tparam("P", QuantifiedKind::ParamSpec))),
-            Type::Quantified(Box::new(fake_tparam("Ts", QuantifiedKind::TypeVarTuple))),
+            Type::Quantified(fake_tparam("T", QuantifiedKind::TypeVar)),
+            Type::Quantified(fake_tparam("P", QuantifiedKind::ParamSpec)),
+            Type::Quantified(fake_tparam("Ts", QuantifiedKind::TypeVarTuple)),
             Type::TypeVarTuple(fake_type_var_tuple("Ts")),
         ];
         for elt in invalid_elements {
@@ -2465,7 +2465,7 @@ mod tests {
     #[test]
     fn valid_unbounded_middle_elements_are_canonicalized() {
         let env = TestTypeEnv::new();
-        let quantified = Type::Quantified(Box::new(fake_tparam("N", QuantifiedKind::IntVar)));
+        let quantified = Type::Quantified(fake_tparam("N", QuantifiedKind::IntVar));
         let type_var = Type::TypeVar(fake_type_var("N", QuantifiedKind::IntVar));
         let int_type = Type::ClassType(fake_class_type(&env, "builtins", "int"));
         for (elt, expected) in [
@@ -2523,7 +2523,7 @@ mod tests {
     fn invalid_quantified_middle_kinds_recover_as_shapeless() {
         let env = &TestTypeEnv::new();
         for kind in [QuantifiedKind::IntVar, QuantifiedKind::ParamSpec] {
-            let middle = Type::Quantified(Box::new(fake_tparam("Invalid", kind)));
+            let middle = Type::Quantified(fake_tparam("Invalid", kind));
             let shape = IntTuple::unpacked(vec![dim(1)], middle, vec![dim(2)], env);
 
             assert_eq!(shape, IntTuple::shapeless());
@@ -2534,7 +2534,7 @@ mod tests {
     #[test]
     fn scalar_typevar_middle_is_preserved_as_tuple_carrier() {
         let env = &TestTypeEnv::new();
-        let quantified = Type::Quantified(Box::new(fake_tparam("Shape", QuantifiedKind::TypeVar)));
+        let quantified = Type::Quantified(fake_tparam("Shape", QuantifiedKind::TypeVar));
         let whole_shape = IntTuple::unpacked(Vec::new(), quantified.clone(), Vec::new(), env);
         assert_eq!(
             whole_shape,
@@ -2564,7 +2564,7 @@ mod tests {
     fn true_unresolved_variadic_middles_are_preserved() {
         let env = &TestTypeEnv::new();
         for middle in [
-            Type::Quantified(Box::new(fake_tparam("Shape", QuantifiedKind::TypeVarTuple))),
+            Type::Quantified(fake_tparam("Shape", QuantifiedKind::TypeVarTuple)),
             Type::TypeVarTuple(fake_type_var_tuple("Shape")),
             Type::Var(Var::ZERO),
         ] {
@@ -2787,9 +2787,9 @@ mod tests {
     fn invalid_quantified_carrier_elements_fail_front_door() {
         let env = &TestTypeEnv::new();
         for elt in [
-            Type::Quantified(Box::new(fake_tparam("T", QuantifiedKind::TypeVar))),
-            Type::Quantified(Box::new(fake_tparam("P", QuantifiedKind::ParamSpec))),
-            Type::Quantified(Box::new(fake_tparam("Ts", QuantifiedKind::TypeVarTuple))),
+            Type::Quantified(fake_tparam("T", QuantifiedKind::TypeVar)),
+            Type::Quantified(fake_tparam("P", QuantifiedKind::ParamSpec)),
+            Type::Quantified(fake_tparam("Ts", QuantifiedKind::TypeVarTuple)),
             Type::TypeVar(fake_type_var("T", QuantifiedKind::TypeVar)),
             Type::TypeVarTuple(fake_type_var_tuple("Ts")),
         ] {

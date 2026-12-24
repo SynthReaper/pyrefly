@@ -3200,7 +3200,7 @@ pub(crate) enum Binding {
     TypeParameter(Box<TypeParameter>),
     /// A type variable whose identity is fixed while binding, such as a name
     /// declared by `@shape_vars` and referenced inside a `Shaped` shape string.
-    Quantified(Box<Quantified>),
+    Quantified(Quantified),
     /// The type of a function.
     Function {
         /// A reference to the KeyDecoratedFunction that points to the def.

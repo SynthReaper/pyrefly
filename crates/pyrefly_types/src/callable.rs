@@ -1201,7 +1201,7 @@ mod tests {
             QuantifiedKind::TypeVar,
             PreInferenceVariance::Invariant,
         );
-        let quantified_ty = Type::Quantified(Box::new(q));
+        let quantified_ty = Type::Quantified(q);
         let default = DefaultValue::with_display(quantified_ty.clone(), "default".to_owned());
 
         // Visit should yield the inner type from ty, not the display metadata.
@@ -1235,8 +1235,7 @@ mod tests {
             QuantifiedKind::TypeVar,
             PreInferenceVariance::Invariant,
         );
-        let mut default =
-            DefaultValue::with_display(Type::Quantified(Box::new(q)), "default".to_owned());
+        let mut default = DefaultValue::with_display(Type::Quantified(q), "default".to_owned());
 
         // VisitMut should be able to mutate the inner type.
         default.visit_mut(&mut |ty: &mut Type| {

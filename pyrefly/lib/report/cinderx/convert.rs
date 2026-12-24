@@ -421,7 +421,7 @@ pub(crate) fn type_to_structured(
         // Variable kinds
         Type::Quantified(q) | Type::QuantifiedValue(q) => variable_to_structured(
             env,
-            q.name.to_string(),
+            q.name().to_string(),
             &q.restriction(env),
             table,
             pending_class_traits,

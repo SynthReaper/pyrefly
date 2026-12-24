@@ -1437,7 +1437,7 @@ mod tests {
     #[test]
     fn fancy_groups_keep_symbolic_shapes_and_error_precedence() {
         let env = &TestTypeEnv::new();
-        let middle = Type::Quantified(Box::new(fake_tparam("Ts", QuantifiedKind::TypeVarTuple)));
+        let middle = Type::Quantified(fake_tparam("Ts", QuantifiedKind::TypeVarTuple));
         let source = IntTuple::unpacked_from_parts(
             vec![dim(10), dim(20)],
             middle.clone(),
@@ -1562,7 +1562,7 @@ mod tests {
             result => panic!("expected exact TooManyIndices error, got {result:?}"),
         }
 
-        let middle = Type::Quantified(Box::new(fake_tparam("Ts", QuantifiedKind::TypeVarTuple)));
+        let middle = Type::Quantified(fake_tparam("Ts", QuantifiedKind::TypeVarTuple));
         let unpacked = IntTuple::unpacked_from_parts(
             vec![dim(10), dim(20)],
             middle.clone(),

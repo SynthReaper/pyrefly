@@ -785,7 +785,7 @@ fn collect_unpacked_member(ty: &Type, heap: &TypeHeap, out: &mut Vec<Type>) {
             collect_tuple_elements(tuple, heap, out);
         }
         Type::Quantified(q) if q.is_type_var_tuple() => {
-            out.push(heap.mk_element_of_type_var_tuple((**q).clone()));
+            out.push(heap.mk_element_of_type_var_tuple(q.clone()));
         }
         other => {
             out.push(other.clone());

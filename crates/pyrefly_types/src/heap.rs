@@ -105,7 +105,7 @@ impl TypeHeap {
 
     /// Create a `Type::Quantified` from a Quantified.
     pub fn mk_quantified(&self, quantified: Quantified) -> Type {
-        Type::Quantified(Box::new(quantified))
+        Type::Quantified(quantified)
     }
 
     /// Create a `Type::Forall` from a Forall.
@@ -156,7 +156,7 @@ impl TypeHeap {
 
     /// Create a `Type::ElementOfTypeVarTuple` from a Quantified.
     pub fn mk_element_of_type_var_tuple(&self, quantified: Quantified) -> Type {
-        Type::ElementOfTypeVarTuple(Box::new(quantified))
+        Type::ElementOfTypeVarTuple(quantified)
     }
 
     /// Create a `Type::SuperInstance` from lookup class and object.
@@ -166,12 +166,12 @@ impl TypeHeap {
 
     /// Create a `Type::ArgsValue` from a Quantified.
     pub fn mk_args_value(&self, quantified: Quantified) -> Type {
-        Type::ArgsValue(Box::new(quantified))
+        Type::ArgsValue(quantified)
     }
 
     /// Create a `Type::KwargsValue` from a Quantified.
     pub fn mk_kwargs_value(&self, quantified: Quantified) -> Type {
-        Type::KwargsValue(Box::new(quantified))
+        Type::KwargsValue(quantified)
     }
 
     /// Create a `Type::ClassType` from a ClassType.
@@ -325,12 +325,12 @@ impl TypeHeap {
 
     /// Create a `Type::Args` from a Quantified.
     pub fn mk_args(&self, quantified: Quantified) -> Type {
-        Type::Args(Box::new(quantified))
+        Type::Args(quantified)
     }
 
     /// Create a `Type::Kwargs` from a Quantified.
     pub fn mk_kwargs(&self, quantified: Quantified) -> Type {
-        Type::Kwargs(Box::new(quantified))
+        Type::Kwargs(quantified)
     }
 
     /// Create a `Type::Any` with the given style.

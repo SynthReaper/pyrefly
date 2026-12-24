@@ -1342,9 +1342,10 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         let model = self.heap.mk_self_type(self.as_class_type_unchecked(model));
         // The model parameter can occur at any position in a custom manager's parameters.
         // Preserve other arguments inferred from the constructor.
-        let model_parameter = manager.tparams().iter().position(
-            |parameter| matches!(original_model, Type::Quantified(q) if q.as_ref() == parameter),
-        );
+        let model_parameter = manager
+            .tparams()
+            .iter()
+            .position(|parameter| matches!(original_model, Type::Quantified(q) if q == parameter));
         if let Some(index) = model_parameter {
             manager.targs_mut().as_mut()[index] = model.clone();
         }
@@ -1412,7 +1413,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         queryset_type.subst_mut_fn(&mut |q| {
             if [&original_model, &original_row]
                 .iter()
-                .any(|arg| matches!(arg, Type::Quantified(arg) if arg.as_ref() == q))
+                .any(|arg| matches!(arg, Type::Quantified(arg) if arg == q))
             {
                 Some(model.clone())
             } else {

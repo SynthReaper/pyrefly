@@ -81,7 +81,7 @@ impl<Ans: LookupAnswer> AnswersSolver<'_, '_, Ans> {
                 ) && quantified.name() == &name.id
                     && class_tparams
                         .iter()
-                        .any(|tparams| tparams.iter().any(|tparam| tparam == &**quantified)))
+                        .any(|tparams| tparams.iter().any(|tparam| tparam == quantified)))
                 .then_some(index)
             })
             .collect::<Vec<_>>();

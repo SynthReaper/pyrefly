@@ -614,7 +614,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                 format!("`{name}` is used as {used} but declared as {declared_as}"),
             );
         }
-        Type::Quantified(Box::new(declared.clone()))
+        Type::Quantified(declared.clone())
     }
 }
 

@@ -816,7 +816,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                         CallTarget::Class(
                             cls.clone(),
                             ConstructorKind::TypeOfClass,
-                            Some(*quantified),
+                            Some(quantified),
                         )
                     }
                     Restriction::ShapeExtension(extension) => {
@@ -835,7 +835,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                                 CallTarget::Class(
                                     cls,
                                     ConstructorKind::TypeOfClass,
-                                    Some((*quantified).clone()),
+                                    Some(quantified.clone()),
                                 )
                             })
                             .collect::<Vec<_>>();
@@ -1113,7 +1113,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                             // The receiver is `q` narrowed to `member`, which binding a member
                             // expresses as the intersection of the two.
                             if let CallTargetLookup::Ok(target) =
-                                self.as_call_target_impl(member.clone(), Some((*q).clone()))
+                                self.as_call_target_impl(member.clone(), Some(q.clone()))
                             {
                                 targets.push(*target);
                             } else {
@@ -1123,14 +1123,14 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                         CallTargetLookup::Ok(Box::new(CallTarget::Union(targets)))
                     }
                     _ => self
-                        .as_call_target_impl(bound.clone(), Some((*q).clone()))
+                        .as_call_target_impl(bound.clone(), Some(q.clone()))
                         .with_error_type(|_| Type::Quantified(q)),
                 },
                 Restriction::Constraints(constraints) => {
                     let mut targets = Vec::new();
                     for constraint in constraints {
                         if let CallTargetLookup::Ok(target) =
-                            self.as_call_target_impl(constraint.clone(), Some((*q).clone()))
+                            self.as_call_target_impl(constraint.clone(), Some(q.clone()))
                         {
                             targets.push(*target);
                         } else {
@@ -1140,7 +1140,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                     CallTargetLookup::Ok(Box::new(CallTarget::Union(targets)))
                 }
                 Restriction::ShapeExtension(extension) => self
-                    .as_call_target_impl(extension.upper_bound(self, self.heap), Some((*q).clone()))
+                    .as_call_target_impl(extension.upper_bound(self, self.heap), Some(q.clone()))
                     .with_error_type(|_| Type::Quantified(q)),
             },
             Type::CallWithMetadata(call) => {
@@ -2639,7 +2639,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                 let ty = if let Some(quantified) = as_quantified_bound
                     && self.is_compatible_constructor_return(&constructed_type, &class_object)
                 {
-                    Type::Quantified(Box::new(quantified))
+                    Type::Quantified(quantified)
                 } else {
                     constructed_type
                 };

@@ -1714,7 +1714,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                                 Restriction::Unrestricted
                             )
                             && let Some(tparam) = forall.tparams.as_vec().first()
-                            && *quantified == *tparam
+                            && quantified == *tparam
                             && let [argument] = Ast::unpack_slice(slice)
                             && let Some(subscript_base_expr) =
                                 BaseClassExpr::from_expr(argument) =>

@@ -255,7 +255,7 @@ impl TestTypeEnv {
             let cls = self.stdlib_class(ModuleName::builtins(), &Name::new_static(name));
             ClassType::new(cls, TArgs::default()).to_type()
         };
-        let quantified = |q: &Quantified| Type::Quantified(Box::new(q.clone()));
+        let quantified = |q: &Quantified| Type::Quantified(q.clone());
         let tparams = match name.as_str() {
             "list" | "set" | "enumerate" | "partial" | "deque" | "MutableSequence" => {
                 vec![tparam("_T", Invariant, None, None)]

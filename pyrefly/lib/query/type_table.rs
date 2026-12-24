@@ -403,7 +403,7 @@ pub(super) fn type_to_indexed_shape(
             Vec::new(),
         ),
         Type::ElementOfTypeVarTuple(quantified) => {
-            insert_indexed_type_variable(table, quantified.name.to_string(), Vec::new())
+            insert_indexed_type_variable(table, quantified.name().to_string(), Vec::new())
         }
         Type::TypeGuard(inner) => {
             let inner = type_to_indexed_shape(context, inner, table);
@@ -668,7 +668,7 @@ fn param_spec_to_indexed_shape(
     param_spec: &Quantified,
     table: &mut TypeTableBuilder,
 ) -> usize {
-    debug_assert_eq!(param_spec.kind, QuantifiedKind::ParamSpec);
+    debug_assert_eq!(param_spec.kind(), QuantifiedKind::ParamSpec);
     quantified_to_indexed_shape(context, param_spec, table)
 }
 
@@ -682,7 +682,7 @@ fn quantified_to_indexed_shape(
         &quantified.restriction(&context.type_env),
         table,
     );
-    insert_indexed_type_variable(table, quantified.name.to_string(), bounds)
+    insert_indexed_type_variable(table, quantified.name().to_string(), bounds)
 }
 
 fn quantified_restriction_indexed_bounds(

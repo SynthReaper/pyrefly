@@ -567,13 +567,13 @@ impl TypeConverter<'_> {
             PyreflyType::Intersect(pair) => self.convert(&pair.1),
 
             // --- ElementOfTypeVarTuple → TypeVar ---
-            PyreflyType::ElementOfTypeVarTuple(q) => synthesized_typevar(q.name.as_str()),
+            PyreflyType::ElementOfTypeVarTuple(q) => synthesized_typevar(q.name().as_str()),
 
             // --- ParamSpec-related internal types → TypeVar ---
             PyreflyType::Args(q)
             | PyreflyType::Kwargs(q)
             | PyreflyType::ArgsValue(q)
-            | PyreflyType::KwargsValue(q) => synthesized_typevar(q.name.as_str()),
+            | PyreflyType::KwargsValue(q) => synthesized_typevar(q.name().as_str()),
 
             // --- ParamSpecValue → typing.ParamSpec ---
             PyreflyType::ParamSpecValue(_) => {
@@ -832,7 +832,7 @@ impl TypeConverter<'_> {
     fn convert_quantified(&self, q: &Quantified) -> TspType {
         if let Some(resolve) = self.resolve_export {
             let identity = q.identity();
-            if let Some((module_path, lsp_range)) = resolve(identity.module.name(), &q.name) {
+            if let Some((module_path, lsp_range)) = resolve(identity.module.name(), q.name()) {
                 // A PEP 695 type parameter (`def f[T]()`) is a real type-param
                 // declaration; a legacy `T = TypeVar("T")` resolves to a module-
                 // level *variable* in the consumer. Use the matching category so
@@ -845,7 +845,7 @@ impl TypeConverter<'_> {
                     declaration: Declaration::Regular(RegularDeclaration {
                         category,
                         kind: DeclarationKind::Regular,
-                        name: Some(q.name.to_string()),
+                        name: Some(q.name().to_string()),
                         node: Node {
                             range: lsp_range_to_tsp(lsp_range),
                             uri: path_to_uri(&module_path),
@@ -859,7 +859,7 @@ impl TypeConverter<'_> {
             }
         }
 
-        synthesized_typevar(q.name.as_str())
+        synthesized_typevar(q.name().as_str())
     }
 
     /// Build a declaration for a function described by `kind`.
@@ -1882,7 +1882,7 @@ mod tests {
         // TypeVar converts to a `TspType::Var`, and the `Type(inner)` arm must
         // propagate the INSTANTIABLE flag onto it rather than dropping it.
         let tv = make_quantified("T", "mod", QuantifiedOrigin::Pep695);
-        let ty = PyreflyType::type_of(PyreflyType::Quantified(Box::new(tv)));
+        let ty = PyreflyType::type_of(PyreflyType::Quantified(tv));
         let tsp = convert_type(&env, &ty);
         match tsp {
             TspType::Var(v) => assert!(
@@ -2161,11 +2161,7 @@ mod tests {
     fn test_convert_quantified_without_resolver_is_synthesized_typevar() {
         let env = TestTypeEnv::new();
         // No export resolver → a locationless synthesized TypeVar.
-        let ty = PyreflyType::Quantified(Box::new(make_quantified(
-            "T",
-            "mod",
-            QuantifiedOrigin::Pep695,
-        )));
+        let ty = PyreflyType::Quantified(make_quantified("T", "mod", QuantifiedOrigin::Pep695));
         match convert_type(&env, &ty) {
             TspType::Var(v) => {
                 assert_eq!(v.kind, TypeKind::Typevar);
@@ -2185,11 +2181,7 @@ mod tests {
         let env = TestTypeEnv::new();
         // A PEP 695 type parameter resolves to a Typeparam declaration at the
         // resolved source location.
-        let ty = PyreflyType::Quantified(Box::new(make_quantified(
-            "T",
-            "mymod",
-            QuantifiedOrigin::Pep695,
-        )));
+        let ty = PyreflyType::Quantified(make_quantified("T", "mymod", QuantifiedOrigin::Pep695));
         let range = lsp_types::Range {
             start: lsp_types::Position {
                 line: 3,
@@ -2236,11 +2228,11 @@ mod tests {
     fn test_convert_legacy_quantified_with_resolver_is_variable_category() {
         let env = TestTypeEnv::new();
         // A legacy `T = TypeVar("T")` resolves to a module-level *variable*.
-        let ty = PyreflyType::Quantified(Box::new(make_quantified(
+        let ty = PyreflyType::Quantified(make_quantified(
             "T",
             "mymod",
             QuantifiedOrigin::ScopedLegacy,
-        )));
+        ));
         let resolver = |_module: ModuleName, _name: &Name| {
             Some((
                 ModulePath::filesystem(PathBuf::from("/repo/mymod.py")),
@@ -2269,11 +2261,7 @@ mod tests {
     fn test_convert_args_is_synthesized_typevar() {
         let env = TestTypeEnv::new();
         // ParamSpec-related internal placeholders become synthesized TypeVars.
-        let ty = PyreflyType::Args(Box::new(make_quantified(
-            "P",
-            "m",
-            QuantifiedOrigin::ScopedLegacy,
-        )));
+        let ty = PyreflyType::Args(make_quantified("P", "m", QuantifiedOrigin::ScopedLegacy));
         match convert_type(&env, &ty) {
             TspType::Var(v) => {
                 assert_eq!(v.kind, TypeKind::Typevar);

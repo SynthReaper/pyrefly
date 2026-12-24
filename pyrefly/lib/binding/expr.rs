@@ -421,7 +421,7 @@ impl<'a> BindingsBuilder<'a> {
         }
         // Names declared by `@shape_vars` are in scope only inside `Shaped` strings.
         if let Some(shape_var) = self.shape_var(&name.id) {
-            return self.insert_read(short_name, Binding::Quantified(Box::new(shape_var)));
+            return self.insert_read(short_name, Binding::Quantified(shape_var));
         }
         let hashed = Hashed::new(&name.id);
         let lookup_result = self.lookup_name_at(hashed, usage, Some(name.range));

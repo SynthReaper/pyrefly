@@ -381,7 +381,7 @@ impl<'e> DisplayWith<dyn TypeEnv + 'e> for Variable {
                 } else {
                     "Quantified"
                 };
-                let k = q.kind;
+                let k = q.kind();
                 if let Some(t) = q.default(env) {
                     write!(f, "{label}({k}, default={})", t.display_with(env))
                 } else {
@@ -1730,7 +1730,7 @@ impl Solver {
         let qs = params.iter().collect::<Vec<_>>();
         let vs = self.fresh_quantified_vars_with(&qs, uniques, ignore_default, env);
         let ts = vs.0.map(|v| v.to_type(&self.heap));
-        let t = t.subst(&qs.into_iter().map(Quantified::identity).zip(&ts).collect());
+        let t = t.subst(&qs.into_iter().map(Quantified::id).zip(&ts).collect());
         (vs, t)
     }
 
@@ -1767,7 +1767,7 @@ impl Solver {
         // Substitute fresh vars for the quantifieds in the self param.
         let vs = self.fresh_quantified_vars(&qs, uniques, env);
         let ts = vs.0.map(|v| v.to_type(&self.heap));
-        let mp = qs.into_iter().map(Quantified::identity).zip(&ts).collect();
+        let mp = qs.into_iter().map(Quantified::id).zip(&ts).collect();
         let self_param = self_param.clone().subst(&mp);
         callable.visit_mut(&mut |t| t.subst_mut(&mp));
         drop(mp);
@@ -2845,7 +2845,7 @@ impl Solver {
         force_declarations(
             targs
                 .iter_paired()
-                .filter(|(param, t)| matches!(t, Type::Quantified(q) if **q == **param))
+                .filter(|(param, t)| matches!(t, Type::Quantified(q) if q == *param))
                 .map(|(param, _)| param),
             false,
             env,
@@ -2854,7 +2854,7 @@ impl Solver {
         let mut lock = self.variables.lock();
         targs.iter_paired_mut().for_each(|(param, t)| {
             if let Type::Quantified(q) = t
-                && **q == *param
+                && *q == *param
             {
                 let v = Var::new(uniques);
                 vs.push(v);
@@ -2987,7 +2987,7 @@ impl Solver {
             let Type::Quantified(q) = &args[i] else {
                 continue;
             };
-            if **q != *param {
+            if *q != *param {
                 continue;
             }
             let new_targ =
@@ -4605,7 +4605,7 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
     /// needs the transitive set. `param`'s restriction is the `want` side, so it is seeded too.
     fn check_restricted_answer(&mut self, got: &Type, v: Var, param: &Quantified) {
         let is_shape_extension_binding_source = self.is_shape_extension_binding_source(param, v);
-        let param_ty = Type::Quantified(Box::new(param.clone()));
+        let param_ty = Type::Quantified(param.clone());
         let subset_snapshot = self.snapshot_subset_state();
         let var_snapshot = self.solver.snapshot_reachable_vars(&[got, &param_ty]);
         let (_, error) = self.is_subset_eq_quantified(
@@ -4683,7 +4683,7 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
                 {
                     let err = (!satisfies).then(|| {
                         TypeVarSpecializationErrorKind::BadConstraintSpecialization {
-                            name: q.name.clone(),
+                            name: q.name().clone(),
                             got: t1.clone(),
                             want: constraints.clone(),
                         }
@@ -5009,7 +5009,7 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
                             .reject_provably_disjoint_typevar_upper_bounds(*v1, type_order)
                     }
                     Variable::PartialQuantified(q) => {
-                        let name = q.name.clone();
+                        let name = q.name().clone();
                         let kind = q.kind();
                         let restriction = q.restriction(&self.type_order).into_owned();
                         let bound = q.upper_bound(&self.type_order, &self.solver.heap);
@@ -5794,7 +5794,7 @@ mod tests {
         let cases = [QuantifiedKind::IntVar, QuantifiedKind::TypeVar];
         for (index, kind) in cases.into_iter().enumerate() {
             let quantified = quantified(kind, index as u32);
-            let quantified_ty = Type::Quantified(Box::new(quantified));
+            let quantified_ty = Type::Quantified(quantified);
             let (solver, var) = solver_with_answer(quantified_ty.clone());
             let mut ty = Type::Int(Int::add(Type::Var(var), Type::Int(Int::Literal(1)), env));
 
@@ -5810,7 +5810,7 @@ mod tests {
     #[test]
     fn expand_with_bounds_canonicalizes_int_inside_tuple_splice() {
         let env = &TestTypeEnv::new();
-        let quantified_ty = Type::Quantified(Box::new(quantified(QuantifiedKind::IntVar, 0)));
+        let quantified_ty = Type::Quantified(quantified(QuantifiedKind::IntVar, 0));
         let raw_compound = Type::Int(Int::add(quantified_ty.clone(), quantified_ty, env));
         let expected_compound = canonicalize(raw_compound.clone(), env);
         assert_ne!(raw_compound, expected_compound);

@@ -1557,7 +1557,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                     let owner = Owner::new();
                     let upper_mp = qs
                         .iter()
-                        .map(|q| (q.identity(), owner.push(q.upper_bound(self, self.heap))))
+                        .map(|q| (q.id(), owner.push(q.upper_bound(self, self.heap))))
                         .collect();
                     let upper_ty = expected_ty.clone().subst(&upper_mp);
                     let default_errors = self.error_collector();
@@ -1924,7 +1924,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         let paramspec = if let Some(q) = &paramspec_args
             && paramspec_args == paramspec_kwargs
         {
-            Some((**q).clone())
+            Some(q.clone())
         } else if paramspec_args != paramspec_kwargs {
             if paramspec_args.is_some() != paramspec_kwargs.is_some() {
                 self.error(
@@ -2310,7 +2310,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
             // the type isn't callable.
             let substitution_map: SmallMap<_, _> = new_tparams
                 .iter()
-                .map(|p| (p.identity(), p.as_gradual_type(self)))
+                .map(|p| (p.id(), p.as_gradual_type(self)))
                 .collect();
             return inferred_ty.subst(&substitution_map.iter().map(|(k, v)| (*k, v)).collect());
         }
@@ -2460,7 +2460,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                 n
             };
 
-            let is_q = |ty: &Type| matches!(ty, Type::Quantified(x) if **x == *q);
+            let is_q = |ty: &Type| matches!(ty, Type::Quantified(x) if *x == *q);
             if q.kind() == QuantifiedKind::TypeVar
                 && !matches!(*q.restriction(self), Restriction::Constraints(_))
                 && signature_types().map(&occurrences).sum::<usize>() == 1
@@ -2475,7 +2475,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                     ErrorKind::UnnecessaryTypeVar,
                     format!(
                         "Type variable `{}` appears only once in the signature of `{name}`",
-                        q.name
+                        q.name()
                     ),
                 );
             }
@@ -2502,7 +2502,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                     ErrorKind::PossiblyUnsolvedTypeVar,
                     format!(
                         "Type variable `{}` may go unsolved if a call to `{name}` omits argument `{}`",
-                        q.name,
+                        q.name(),
                         first
                             .name()
                             .expect("parameters of a function definition are named"),
@@ -3312,7 +3312,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
     fn subst_function(&self, tparams: &TParams, func: Function) -> Function {
         let mp = tparams
             .as_vec()
-            .map(|p| (p.identity(), p.upper_bound(self, self.heap)));
+            .map(|p| (p.id(), p.upper_bound(self, self.heap)));
         match self
             .heap
             .mk_function(func)

@@ -129,7 +129,7 @@ impl TParamScope<'_> {
 }
 
 fn rename(ty: &mut Type, renames: &SmallMap<Quantified, Quantified>) {
-    ty.subst_mut_fn(&mut |q| Some(Type::Quantified(Box::new(renames.get(q)?.clone()))));
+    ty.subst_mut_fn(&mut |q| Some(Type::Quantified(renames.get(q)?.clone())));
 }
 
 #[cfg(test)]
@@ -166,7 +166,7 @@ mod tests {
     }
 
     fn ty(q: &Quantified) -> Type {
-        Type::Quantified(Box::new(q.clone()))
+        Type::Quantified(q.clone())
     }
 
     /// `[q]() -> tuple[ret]`

@@ -1313,7 +1313,7 @@ mod tests {
                     .next()
                     .unwrap()
                     .clone();
-                let member = Type::Quantified(Box::new(q));
+                let member = Type::Quantified(q);
                 let specialized = specialized_object.to_type();
                 // A constrained object is not the top type.
                 assert!(!solver.variance_absorbs(&specialized, &member));
@@ -1363,7 +1363,7 @@ class Data(Generic[Co, U]): ...
                     ClassType::new(class, TArgs::new(params, vec![arg, Type::None])).to_type()
                 };
                 let want = apply(params.dupe(), object.clone());
-                let got = apply(params.dupe(), Type::Quantified(Box::new(co.clone())));
+                let got = apply(params.dupe(), Type::Quantified(co.clone()));
                 assert!(solver.variance_absorbs(&want, &got));
                 let stale = Quantified::type_var(
                     co.name().clone(),
@@ -1389,7 +1389,7 @@ class Data(Generic[Co, U]): ...
                     // Coefficients require aligned, current parameter declarations.
                     assert!(!solver.variance_absorbs(
                         &want,
-                        &apply(snapshot.dupe(), Type::Quantified(Box::new(co.clone())))
+                        &apply(snapshot.dupe(), Type::Quantified(co.clone()))
                     ));
                     assert!(!solver.variance_absorbs(&apply(snapshot, object.clone()), &got));
                 }

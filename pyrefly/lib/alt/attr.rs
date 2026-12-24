@@ -2913,7 +2913,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                 self.as_attribute_base1(self.get_type_alias(&ta).as_value(self.stdlib), acc)
             }
             Type::UntypedAlias(ta) => self.as_attribute_base1(self.untype_alias(&ta), acc),
-            Type::QuantifiedValue(q) => acc.push(AttributeBase1::QuantifiedValue(*q)),
+            Type::QuantifiedValue(q) => acc.push(AttributeBase1::QuantifiedValue(q)),
             Type::Module(module) => acc.push(AttributeBase1::Module(module)),
             Type::TypeVar(_) => acc.push(AttributeBase1::ClassInstance(
                 self.stdlib.type_var().clone(),
@@ -3030,7 +3030,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                     if let Some(base) = self.as_attribute_base(ty.clone()) {
                         for base1 in base.0 {
                             if let Some(quantified_base) = self
-                                .attribute_base_for_bounded_quantified((*quantified).clone(), base1)
+                                .attribute_base_for_bounded_quantified(quantified.clone(), base1)
                             {
                                 acc.push(quantified_base);
                             } else {
@@ -3040,7 +3040,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                     }
                     if use_fallback {
                         acc.push(AttributeBase1::Quantified(
-                            (*quantified).clone(),
+                            quantified.clone(),
                             self.stdlib.object().clone(),
                         ));
                     }
@@ -3052,7 +3052,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                             for base1 in base.0 {
                                 if let Some(quantified_base) = self
                                     .attribute_base_for_bounded_quantified(
-                                        (*quantified).clone(),
+                                        quantified.clone(),
                                         base1,
                                     )
                                 {
@@ -3065,7 +3065,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                     }
                     if use_fallback {
                         acc.push(AttributeBase1::Quantified(
-                            (*quantified).clone(),
+                            quantified.clone(),
                             self.stdlib.object().clone(),
                         ));
                     }
@@ -3080,7 +3080,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                         for base1 in base.0 {
                             acc.push(
                                 self.attribute_base_for_bounded_quantified(
-                                    (*quantified).clone(),
+                                    quantified.clone(),
                                     base1,
                                 )
                                 .expect(
@@ -3091,7 +3091,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                     }
                 }
                 Restriction::Unrestricted => acc.push(AttributeBase1::Quantified(
-                    (*quantified).clone(),
+                    quantified.clone(),
                     self.stdlib.object().clone(),
                 )),
             },
@@ -3204,7 +3204,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                         for base1 in base.0 {
                             if let Some(quantified_base) = self
                                 .attribute_base_for_type_of_bounded_quantified(
-                                    (*quantified).clone(),
+                                    quantified.clone(),
                                     base1,
                                 )
                             {
@@ -3216,7 +3216,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                     }
                     if use_fallback {
                         acc.push(AttributeBase1::ClassObject(ClassBase::Quantified(
-                            (*quantified).clone(),
+                            quantified.clone(),
                             self.stdlib.object().clone(),
                         )));
                     }
@@ -3228,7 +3228,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                             for base1 in base.0 {
                                 if let Some(quantified_base) = self
                                     .attribute_base_for_type_of_bounded_quantified(
-                                        (*quantified).clone(),
+                                        quantified.clone(),
                                         base1,
                                     )
                                 {
@@ -3241,7 +3241,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                     }
                     if use_fallback {
                         acc.push(AttributeBase1::ClassObject(ClassBase::Quantified(
-                            (*quantified).clone(),
+                            quantified.clone(),
                             self.stdlib.object().clone(),
                         )));
                     }
@@ -3258,14 +3258,14 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
                                 "shape-extension upper-bound members have class-instance bases",
                             );
                             acc.push(AttributeBase1::ClassObject(ClassBase::Quantified(
-                                (*quantified).clone(),
+                                quantified.clone(),
                                 cls,
                             )));
                         }
                     }
                 }
                 Restriction::Unrestricted => acc.push(AttributeBase1::ClassObject(
-                    ClassBase::Quantified((*quantified).clone(), self.stdlib.object().clone()),
+                    ClassBase::Quantified(quantified.clone(), self.stdlib.object().clone()),
                 )),
             },
             Type::Any(style) => acc.push(AttributeBase1::TypeAny(style)),
