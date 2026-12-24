@@ -148,7 +148,7 @@ impl<'ctx, 'answer, Ans: LookupAnswer> AnswersSolver<'ctx, 'answer, Ans> {
         // `model = User` assigns the class object, so the type is ClassDef(User).
         // Convert to the instance type.
         match model_field.ty() {
-            Type::ClassDef(class) => Some(self.instantiate(&class)),
+            Type::ClassDef(class) => Some(self.promote_silently(&class)),
             _ => None,
         }
     }

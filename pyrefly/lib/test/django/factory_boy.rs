@@ -403,3 +403,19 @@ class ItemFactory(factory.Factory):
 ItemFactory.extra  # E: Instance-only attribute `extra` of class `ItemFactory` is not visible on the class
 "#,
 );
+
+factory_boy_testcase!(
+    test_model_is_generic_class,
+    r#"
+from typing import Any, assert_type
+import factory
+
+class ItemFactory(factory.Factory):
+    class Meta:
+        model = dict
+
+assert_type(ItemFactory(), dict[Any, Any])
+assert_type(ItemFactory.create(), dict[Any, Any])
+ItemFactory(name="foo")["name"]
+"#,
+);
