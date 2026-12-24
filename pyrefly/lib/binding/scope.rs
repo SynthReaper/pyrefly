@@ -5619,7 +5619,20 @@ impl Scopes {
     /// Used to bind names in comprehension and lambda scopes, where we
     /// don't have `Definitions` to work from so we discover the names during
     /// the main AST traversal in bindings.
+    ///
+    /// A name that the scope declares `global` or `nonlocal` stays a capture: the target writes to
+    /// the captured name, and is no definition in this scope.
     pub(crate) fn add_lvalue_to_current_static(&mut self, x: &Expr) {
+        if let Expr::Name(name) = x
+            && self
+                .current()
+                .stat
+                .0
+                .get(&name.id)
+                .is_some_and(|info| matches!(info.style, StaticStyle::MutableCapture(..)))
+        {
+            return;
+        }
         self.current_mut().stat.expr_lvalue(x);
     }
 

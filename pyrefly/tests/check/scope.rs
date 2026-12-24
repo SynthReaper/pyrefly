@@ -4491,3 +4491,32 @@ class Bar:
                 del x  # E: `x` may be uninitialized
 "#,
 );
+
+// A walrus that writes to a name declared `global` or `nonlocal` gives the captured name its value,
+// however many functions do so.
+testcase!(
+    test_walrus_to_mutable_capture,
+    r#"
+from typing import Any, Literal, assert_type
+
+def f() -> None:
+    global x
+    print(x := 1)
+
+def g() -> None:
+    global x
+    print(x := "s")
+    assert_type(x, Literal["s"])
+
+def h() -> None:
+    assert_type(x, int | str)
+
+def outer(y: Any) -> None:
+    y = 0
+    def inner() -> None:
+        nonlocal y
+        print(y := 1)
+        assert_type(y, Literal[1])
+    inner()
+"#,
+);
