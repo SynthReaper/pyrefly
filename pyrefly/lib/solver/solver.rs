@@ -3250,6 +3250,7 @@ impl Solver {
             deferred_int_comparisons: None,
             class_protocol_assumptions: SmallMap::new(),
             assumption: Assumption::None,
+            ignore_extends_any: false,
         }
     }
 }
@@ -4311,6 +4312,9 @@ pub(crate) struct Subset<'solver, 'subset, Ans: LookupAnswer> {
     /// that outlives the query only if it assumes nothing that is still unresolved. Rolling back
     /// a failed branch keeps its assumptions, because the failure may depend on them too.
     pub(crate) assumption: Assumption,
+    /// When checking type equivalence (`is_equivalent`), a class inheriting from `Any` must not
+    /// be treated as a wildcard subtype/supertype of unrelated types.
+    pub(crate) ignore_extends_any: bool,
 }
 
 impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
@@ -4414,8 +4418,12 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
         if got == want {
             return Ok(());
         }
-        self.is_consistent(&got.materialize(&self.type_order), want)?;
-        self.is_consistent(got, &want.materialize(&self.type_order))
+        let prev = mem::replace(&mut self.ignore_extends_any, true);
+        let res = self
+            .is_consistent(&got.materialize(&self.type_order), want)
+            .and_then(|()| self.is_consistent(got, &want.materialize(&self.type_order)));
+        self.ignore_extends_any = prev;
+        res
     }
 
     pub(crate) fn is_subset_eq(&mut self, got: &Type, want: &Type) -> Result<(), SubsetError> {

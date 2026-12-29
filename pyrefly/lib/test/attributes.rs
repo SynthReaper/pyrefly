@@ -3388,6 +3388,26 @@ class MyTest(Any):
 "#,
 );
 
+testcase!(
+    test_assert_type_extends_any,
+    r#"
+from typing import Any, assert_type
+
+class A(Any): ...
+class B(Any): ...
+
+def f(x: int, a: A) -> None:
+    assert_type(x, A)  # E: assert_type(int, A) failed
+    assert_type(a, int)  # E: assert_type(A, int) failed
+    assert_type(a, B)  # E: assert_type(A, B) failed
+    assert_type(a, Any)  # E: assert_type(A, Any) failed
+    assert_type(a, A)
+    # Normal assignability still treats classes inheriting from Any as gradual.
+    y: A = x
+    z: int = a
+"#,
+);
+
 // https://github.com/pyrefly-org/pyrefly/issues/2204
 testcase!(
     test_generic_function_assigned_to_attribute,

@@ -3085,7 +3085,9 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
                 self.is_subset_type_to_int_tuple(got, want)
             }
             (Type::ClassType(got), Type::Quantified(q))
-                if q.is_type_var() && self.type_order.extends_any(got.class_object()) =>
+                if !self.ignore_extends_any
+                    && q.is_type_var()
+                    && self.type_order.extends_any(got.class_object()) =>
             {
                 Ok(())
             }
@@ -3468,7 +3470,7 @@ impl<'solver, 'subset, Ans: LookupAnswer> Subset<'solver, 'subset, Ans> {
                 self.check_targs(got, want)
             }
             (Type::ClassType(ty), _) | (_, Type::ClassType(ty))
-                if self.type_order.extends_any(ty.class_object()) =>
+                if !self.ignore_extends_any && self.type_order.extends_any(ty.class_object()) =>
             {
                 Ok(())
             }
